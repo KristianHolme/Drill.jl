@@ -149,6 +149,7 @@ uses_replay(::PPO) = false
 critic_type(::PPO) = VCritic()
 
 function normalize(advantages::AbstractVector{T}) where {T}
+    length(advantages) <= 1 && return zero(advantages)
     mean_adv = mean(advantages)
     std_adv = std(advantages)
     epsilon = T(1.0e-8)
@@ -166,12 +167,16 @@ function clip_range!(values, old_values, clip_range)
 end
 
 function clip_range(old_values, values, clip_range)
-    return old_values .+ clamp(values .- old_values, -clip_range, clip_range)
+    return @. old_values + clamp(values - old_values, -clip_range, clip_range)
 end
 
 
 #TODO: vectorize this?
 function normalize!(values::AbstractVector{T}) where {T}
+    if length(values) <= 1
+        fill!(values, zero(T))
+        return nothing
+    end
     mean_values = mean(values)
     std_values = std(values)
     epsilon = T(1.0e-8)
@@ -220,7 +225,8 @@ function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) wher
     values, log_probs, entropy, st = evaluate_actions(layer, observations, actions, ps, st)
     values = maybe_clip_range(old_values, values, alg.clip_vf_strategy)
 
-    r = exp.(log_probs - old_logprobs)
+    log_ratio = log_probs - old_logprobs
+    r = exp.(log_ratio)
     ratio_clipped = clamp.(r, 1 - alg.clip_range, 1 + alg.clip_range)
     p_loss = -mean(min.(r .* advantages, ratio_clipped .* advantages))
     ent_loss = -mean(entropy)
@@ -230,9 +236,7 @@ function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) wher
 
     # Calculate statistics
     clip_fraction = mean(r .!= ratio_clipped)
-    #approx kl div
-    log_ratio = log_probs - old_logprobs
-    approx_kl_div = mean(exp.(log_ratio) .- 1 .- log_ratio)
+    approx_kl_div = mean(r .- one(T) .- log_ratio)
 
     stats = (;
         policy_loss = p_loss,

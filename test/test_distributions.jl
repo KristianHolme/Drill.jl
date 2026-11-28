@@ -4,6 +4,8 @@ using DrillInterface
 using Random
 using Distributions
 using LinearAlgebra
+using Zygote: Zygote
+using Enzyme: Enzyme
 include("setup.jl")
 using .TestSetup
 
@@ -137,6 +139,50 @@ end
         @test size(m) == size(probs)
         @test eltype(m) == eltype(probs)
         @test all(sum(m, dims = 1) .== 1)
+    end
+end
+
+@testset "BatchedCategorical edge cases" begin
+    d = Drill.DrillDistributions.BatchedCategorical()
+    DD = Drill.DrillDistributions
+
+    @testset "entropy with a zero probability" begin
+        probs = [1.0f0; 0.0f0;;]
+        @test DD.entropy(d, probs) == [0.0f0;;]
+        entropy_fn = DD.entropy
+        f(p) = sum(entropy_fn(d, p))
+        g_zygote = only(Zygote.gradient(f, probs))
+        g_enzyme = only(Enzyme.gradient(Enzyme.Reverse, f, probs))
+        @test all(isfinite, g_zygote)
+        @test all(isfinite, g_enzyme)
+        # Interior probabilities: d/dp (-p log p) = -(log p + 1); a zero entry gets zero gradient.
+        q = [0.7f0; 0.3f0; 0.0f0;;]
+        expected = [-(log(0.7f0) + 1); -(log(0.3f0) + 1); 0.0f0;;]
+        @test only(Zygote.gradient(f, q)) ≈ expected
+        @test only(Enzyme.gradient(Enzyme.Reverse, f, q)) ≈ expected
+    end
+
+    @testset "logpdf with a zero probability" begin
+        probs = [1.0f0; 0.0f0;;]
+        x = [0.0f0; 1.0f0;;]
+        logp = DD.logpdf(d, x, probs)
+        @test all(isfinite, logp)
+        @test logp == [log(eps(Float32));;]
+    end
+
+    @testset "mode tie-break picks the smallest index" begin
+        @test DD.mode(d, [0.5f0; 0.5f0;;]) == [1.0f0; 0.0f0;;]
+        @test DD.mode(d, [0.25f0; 0.375f0; 0.375f0;;]) == [0.0f0; 1.0f0; 0.0f0;;]
+        @test DD.mode(d, fill(0.25f0, 4, 3)) == repeat([1.0f0; 0.0f0; 0.0f0; 0.0f0;;], 1, 3)
+    end
+
+    @testset "rand with probabilities summing below one" begin
+        n = 10_000
+        probs = repeat([0.5f0; 0.499f0;;], 1, n)
+        @test all(sum(probs; dims = 1) .< 1 - eps(Float32))
+        x = rand(MersenneTwister(1), d, probs)
+        @test all(sum(x; dims = 1) .== 1)
+        @test all(v -> v == 0 || v == 1, x)
     end
 end
 
