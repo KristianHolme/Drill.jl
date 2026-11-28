@@ -30,25 +30,25 @@ function update_from_moments!(
         rms::RunningMeanStd{T}, batch_mean::AbstractArray{T},
         batch_var::AbstractArray{T}, batch_count::Int
     ) where {T}
-    b_mean = dropdims(batch_mean, dims = ndims(batch_mean))
-    b_var = dropdims(batch_var, dims = ndims(batch_var))
+    bm = dropdims(batch_mean, dims = ndims(batch_mean))
+    bv = dropdims(batch_var, dims = ndims(batch_var))
     if rms.count == 0
-        rms.mean .= b_mean
-        rms.var .= b_var
+        rms.mean .= bm
+        rms.var .= bv
         rms.count = batch_count
-    else
-        n_old = rms.count
-        total_count = n_old + batch_count
-        mean_ = rms.mean
-        # The variance update reads the old mean, so it runs first.
-        @. rms.var = (
-            rms.var * n_old + b_var * batch_count +
-                (b_mean - mean_)^2 * n_old * batch_count / total_count
-        ) / total_count
-        @. mean_ = mean_ + (b_mean - mean_) * batch_count / total_count
-        rms.count = total_count
+        return rms
     end
-    return rms.count
+    total_count = rms.count + batch_count
+    # Weights in Float64: integer counts above 2^24 are not exact in Float32.
+    w_a = T(rms.count / total_count)
+    w_b = T(batch_count / total_count)
+    w_ab = T((rms.count / total_count) * (batch_count / total_count))
+    mean_ = rms.mean
+    # The variance update reads the old mean, so it runs first.
+    @. rms.var = w_a * rms.var + w_b * bv + w_ab * (bm - mean_)^2
+    @. mean_ = mean_ + w_b * (bm - mean_)
+    rms.count = total_count
+    return rms
 end
 
 """
@@ -110,7 +110,8 @@ DrillInterface.unwrap(env::NormalizeWrapperEnv) = env.env
 
 # Convenience constructor
 function NormalizeWrapperEnv(env::E; kwargs...) where {E <: AbstractParallelEnv}
-    return NormalizeWrapperEnv{E, Float32}(env; kwargs...)
+    T = reward_type(observation_space(env))
+    return NormalizeWrapperEnv{E, T}(env; kwargs...)
 end
 
 # Forward basic properties
@@ -195,8 +196,7 @@ function normalize_rewards!(rewards, env::NormalizeWrapperEnv)
         return rewards
     end
 
-    # Normalize rewards using return statistics
-    scale = sqrt(env.ret_rms.var[] + env.epsilon)
+    scale = _reward_scale(env)
     clip = env.clip_reward
     @. rewards = clamp(rewards / scale, -clip, clip)
     return nothing
@@ -219,8 +219,19 @@ function unnormalize_rewards!(rewards, env::NormalizeWrapperEnv)
     if !env.norm_reward
         return rewards
     end
-    @. rewards = rewards .* sqrt(env.ret_rms.var[1] + env.epsilon)
+    scale = _reward_scale(env)
+    @. rewards = rewards .* scale
     return nothing
+end
+
+# Return standard deviation used to scale rewards. Before the return statistics hold
+# any spread (one sample, zero variance), the scale is one.
+function _reward_scale(env::NormalizeWrapperEnv{E, T}) where {E, T}
+    rms = env.ret_rms
+    if rms.count <= 1 && iszero(rms.var[1])
+        return one(T)
+    end
+    return sqrt(rms.var[1] + env.epsilon)
 end
 
 """
@@ -253,6 +264,15 @@ Whether `env` is in training mode (obs/reward normalization updates when wrapped
 is_training(env::Union{AbstractEnv, AbstractParallelEnv}) = true
 set_training(env::NormalizeWrapperEnv{E, T}, training::Bool) where {E, T} = @set env.training = training
 is_training(env::NormalizeWrapperEnv{E, T}) where {E, T} = env.training
+
+# Parallel wrappers rebuild themselves around the updated inner env.
+function set_training(env::AbstractParallelEnvWrapper, training::Bool)
+    inner = unwrap(env)
+    new_inner = set_training(inner, training)
+    new_inner === inner && return env
+    return @set env.env = new_inner
+end
+is_training(env::AbstractParallelEnvWrapper) = is_training(unwrap(env))
 
 # Save/load functionality for normalization statistics
 """

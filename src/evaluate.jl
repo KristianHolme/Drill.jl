@@ -54,7 +54,12 @@ episodes** of those episode returns and lengths, not across individual steps.
   and `episode_lengths::Vector{Int}` has the matching step counts.
 
 # Notes
-- Episodes are collected across parallel sub-environments until `n_eval_episodes` completions are recorded.
+- Each of the `n` parallel sub-environments contributes `div(n_eval_episodes, n)` episodes,
+  and the first `mod(n_eval_episodes, n)` contribute one more. Envs with short episodes therefore
+  do not dominate the sample.
+- `RandomPolicy` samples one action per sub-environment from its action space; `ConstantPolicy`
+  repeats its action for every sub-environment.
+- With `n_eval_episodes = 1`, `std_reward` and `std_length` are zero.
 - Wrappers that alter per-step rewards or episode boundaries can change reported returns; prefer
   [`MonitorWrapperEnv`](@ref) when wrappers sit between the base env and evaluation.
 
@@ -99,13 +104,15 @@ function evaluate(
         environment first with Monitor wrapper."""
     end
 
-    # Initialize tracking variables
     T = reward_type(observation_space(env))
     episode_rewards = T[]
     episode_lengths = Int[]
 
-    # For parallel environments, distribute episodes evenly
+    # Each env contributes a fixed quota of episodes, so envs with short episodes do not
+    # dominate the sample.
     n_envs = number_of_envs(env)
+    targets = [div(n_eval_episodes, n_envs) + (i <= mod(n_eval_episodes, n_envs)) for i in 1:n_envs]
+    counts = zeros(Int, n_envs)
 
     current_rewards = zeros(T, n_envs)
     current_lengths = zeros(Int, n_envs)
@@ -113,41 +120,37 @@ function evaluate(
     observations = reset!(env)
 
     p = Progress(n_eval_episodes; enabled = show_progress)
-    while length(episode_rewards) < n_eval_episodes
-        # Get actions from policy
-        actions = policy(observations; deterministic, rng)
+    while sum(counts) < n_eval_episodes
+        actions = _eval_actions(policy, observations, n_envs; deterministic, rng)
         actions = actions isa AbstractVector ? actions : collect(actions)
 
         observations, step_rewards, terminateds, truncateds, _, _ = step!(env, actions)
         current_rewards .+= step_rewards
         current_lengths .+= 1
 
-        # Process each environment
         dones = terminateds .| truncateds
         for i in 1:n_envs
-            if length(episode_rewards) < n_eval_episodes
-                # Check if episode ended
-                if dones[i]
-                    next!(p)
-                    if !isnothing(monitor)
-                        push!(episode_rewards, monitor.last_episode_returns[i])
-                        push!(episode_lengths, monitor.last_episode_lengths[i])
-                    else
-                        # Use manually tracked statistics
-                        push!(episode_rewards, current_rewards[i])
-                        push!(episode_lengths, current_lengths[i])
-                    end
-
-                    current_rewards[i] = 0
-                    current_lengths[i] = 0
+            dones[i] || continue
+            if counts[i] < targets[i]
+                next!(p)
+                if !isnothing(monitor)
+                    push!(episode_rewards, monitor.last_episode_returns[i])
+                    push!(episode_lengths, monitor.last_episode_lengths[i])
+                else
+                    push!(episode_rewards, current_rewards[i])
+                    push!(episode_lengths, current_lengths[i])
                 end
+                counts[i] += 1
             end
+            current_rewards[i] = 0
+            current_lengths[i] = 0
         end
     end
 
-    # Calculate statistics
     mean_reward = mean(episode_rewards)
-    std_reward = std(episode_rewards)
+    std_reward = n_eval_episodes > 1 ? std(episode_rewards) : zero(T)
+    mean_length = mean(episode_lengths)
+    std_length = n_eval_episodes > 1 ? std(episode_lengths) : 0.0
 
     # Check reward threshold if specified
     if reward_threshold !== nothing
@@ -158,8 +161,22 @@ function evaluate(
 
     # Return results
     if return_stats
-        return (; mean_reward, std_reward, mean_length = mean(episode_lengths), std_length = std(episode_lengths))
+        return (; mean_reward, std_reward, mean_length, std_length)
     else
         return episode_rewards, episode_lengths
     end
+end
+
+# Actions for all `n_envs` sub-environments from one batch of observations
+function _eval_actions(policy::RandomPolicy, observations, n_envs::Int; deterministic::Bool, rng::AbstractRNG)
+    return rand(rng, policy.action_space, n_envs)
+end
+
+function _eval_actions(policy::ConstantPolicy, observations, n_envs::Int; deterministic::Bool, rng::AbstractRNG)
+    !deterministic && error("ConstantPolicy is deterministic")
+    return fill(policy.action, n_envs)
+end
+
+function _eval_actions(policy::AbstractPolicy, observations, n_envs::Int; deterministic::Bool, rng::AbstractRNG)
+    return policy(observations; deterministic, rng)
 end

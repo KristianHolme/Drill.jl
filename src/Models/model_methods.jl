@@ -34,17 +34,22 @@ function evaluate_actions(
     )
     actor_feats, critic_feats, st = extract_features(model, obs, ps, st)
     new_action_means, st = get_actions_from_features(model, actor_feats, ps, st)
-    values, st = get_values_from_features(model, critic_feats, ps, st)
+    values, st = _evaluate_values(model, critic_feats, actions, ps, st)
     d = _distribution_type(model)
     log_probs = logpdf(d, actions, new_action_means, ps.log_std)
     entropies = entropy(d, new_action_means, ps.log_std)
     return evaluate_actions_returns(model, values, vec(log_probs), vec(entropies), st)
 end
 
+_evaluate_values(model::ContinuousActorCriticModel{<:Any, <:Any, <:Any, VCritic}, critic_feats, actions, ps, st) =
+    get_values_from_features(model, critic_feats, ps, st)
+_evaluate_values(model::ContinuousActorCriticModel{<:Any, <:Any, <:Any, QCritic}, critic_feats, actions, ps, st) =
+    get_values_from_features(model, critic_feats, actions, ps, st)
+
 function evaluate_actions_returns(::ContinuousActorCriticModel{<:Any, <:Any, <:Any, QCritic}, values, log_probs, entropies, st)
     return values, log_probs, entropies, st #dont return vec(values) as values is a matrix
 end
-function evaluate_actions_returns(::ContinuousActorCriticModel, values, log_probs, entropies, st)
+function evaluate_actions_returns(::ContinuousActorCriticModel{<:Any, <:Any, <:Any, VCritic}, values, log_probs, entropies, st)
     return vec(values), log_probs, entropies, st
 end
 
@@ -83,8 +88,13 @@ Like `action_log_prob`, from actor features. `ps` needs only `actor_head` and `l
 """
 function action_log_prob_from_features(model::ContinuousActorCriticModel, feats::AbstractArray, ps, st; rng::AbstractRNG = default_rng())
     action_means, st = get_actions_from_features(model, feats, ps, st)
-    d = _distribution_type(model)
-    actions = rand(rng, d, action_means, ps.log_std)
-    log_probs = logpdf(d, actions, action_means, ps.log_std)
+    actions, log_probs = _sample_and_logpdf(rng, _distribution_type(model), action_means, ps.log_std)
     return actions, vec(log_probs), st
+end
+
+_sample_and_logpdf(rng::AbstractRNG, d::BatchedSquashedDiagGaussian, mean, log_std) =
+    sample_and_logpdf(rng, d, mean, log_std)
+function _sample_and_logpdf(rng::AbstractRNG, d, mean, log_std)
+    actions = rand(rng, d, mean, log_std)
+    return actions, logpdf(d, actions, mean, log_std)
 end

@@ -41,10 +41,10 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .condapkg-ci
-          key: condapkg-v2-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}
+          key: condapkg-v3-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'CondaPkg.toml') }}
           restore-keys: |
-            condapkg-v2-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-
-            condapkg-v2-${{ runner.os }}-${{ matrix.arch }}-
+            condapkg-v3-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-
+            condapkg-v3-${{ runner.os }}-${{ matrix.arch }}-
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         with:
@@ -54,3 +54,38 @@ jobs:
           force_latest_compatible_version: true
         env:
           JULIA_CONDAPKG_ENV: ${{ github.workspace }}/.condapkg-ci/wandb
+  reactant:
+    name: Reactant
+    if: >-
+      github.event_name != 'pull_request' || (
+        !contains(format('{0} {1}', github.event.pull_request.title, github.event.pull_request.body), '[no-reactant]') &&
+        !contains(format('{0} {1}', github.event.pull_request.title, github.event.pull_request.body), '[skip-reactant]') &&
+        !contains(github.event.pull_request.labels.*.name, 'no-reactant')
+      )
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      actions: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        version:
+          - '1'
+        os:
+          - ubuntu-latest
+        arch:
+          - x64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: ${{ matrix.version }}
+          arch: ${{ matrix.arch }}
+      - uses: julia-actions/cache@v3
+        with:
+          cache-name: julia-reactant-cache
+      - name: Run Reactant tests
+        run: |
+          julia --project=test/reactant --color=yes -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+          julia --project=test/reactant --color=yes --check-bounds=yes --depwarn=yes test/reactant/runtests.jl

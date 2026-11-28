@@ -132,6 +132,7 @@ on_training_start
 on_training_end
 on_rollout_start
 on_rollout_end
+on_update_end
 on_step
 ```
 

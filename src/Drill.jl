@@ -11,7 +11,7 @@ using Random: AbstractRNG, default_rng
 using Reexport: @reexport
 using Statistics: mean, std
 
-import DrillInterface: AbstractParallelEnv, AbstractParallelEnvWrapper, AbstractPolicy,
+import DrillInterface: AbstractParallelEnv, AbstractParallelEnvWrapper, AbstractPolicy, ConstantPolicy, Discrete, RandomPolicy,
     action_space, batch, number_of_envs, observation_space, reset!, step!, unwrap
 import MLDataDevices: AbstractDevice, cpu_device
 
@@ -25,11 +25,11 @@ include("Logging/Logging.jl")
 include("Wrappers/Wrappers.jl")
 @reexport using .Wrappers
 
-include("Utils/Utils.jl")
-@reexport using .Utils
-
 include("Adapters/Adapters.jl")
 @reexport using .Adapters
+
+include("Utils/Utils.jl")
+@reexport using .Utils
 
 include("Models/Models.jl")
 @reexport using .Models
@@ -55,7 +55,7 @@ Base.include(Algorithms, joinpath(@__DIR__, "Algorithms", "sac_step.jl"))
 include("deployment.jl")
 include("evaluate.jl")
 
-export AbstractCallback, on_training_start, on_rollout_start, on_step, on_rollout_end, on_training_end
+export AbstractCallback, on_training_start, on_rollout_start, on_step, on_rollout_end, on_update_end, on_training_end
 export RLProblem, check_compatible
 export NeuralPolicy, NormWrapperPolicy, extract_policy
 export evaluate

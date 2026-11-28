@@ -1,6 +1,6 @@
 module DrillInterface
 
-using Random: Random, AbstractRNG
+using Random: Random, AbstractRNG, randexp
 import CommonSolve: step!
 
 # ------------------------------------------------------------
@@ -277,10 +277,20 @@ function Base.isequal(box1::Box{T1}, box2::Box{T2}) where {T1, T2}
     return T1 == T2 && box1.low == box2.low && box1.high == box2.high
 end
 
+Base.:(==)(box1::Box, box2::Box) = isequal(box1, box2)
+
+Base.hash(b::Box{T}, h::UInt) where {T} = hash(b.high, hash(b.low, hash(T, hash(:Box, h))))
+
 """
     rand([rng], space::Box{T})
 
 Sample a random value from the box space with potentially different bounds per dimension.
+
+Each element is drawn from the distribution that matches its bounds:
+- finite `[lo, hi]`: uniform on `[lo, hi]`
+- `(-Inf, Inf)`: standard normal
+- `[lo, Inf)`: `lo` plus a standard exponential
+- `(-Inf, hi]`: `hi` minus a standard exponential
 
 # Examples
 ```julia
@@ -292,8 +302,24 @@ sample = rand(space)
 ```
 """
 function Random.rand(rng::AbstractRNG, space::Box{T}) where {T}
-    unit_random = rand(rng, T, space.shape...)
-    return unit_random .* (space.high .- space.low) .+ space.low
+    if all(isfinite, space.low) && all(isfinite, space.high)
+        unit_random = rand(rng, T, space.shape...)
+        return unit_random .* (space.high .- space.low) .+ space.low
+    end
+    sample = similar(space.low)
+    for i in eachindex(sample, space.low, space.high)
+        lo, hi = space.low[i], space.high[i]
+        sample[i] = if isfinite(lo) && isfinite(hi)
+            lo + rand(rng, T) * (hi - lo)
+        elseif isfinite(lo)
+            lo + randexp(rng, T)
+        elseif isfinite(hi)
+            hi - randexp(rng, T)
+        else
+            randn(rng, T)
+        end
+    end
+    return sample
 end
 
 """
@@ -351,20 +377,26 @@ A discrete space representing a finite set of integer actions.
 - `n::T`: Number of discrete actions
 - `start::T`: Lowest action value
 
+`n` and `start` are promoted to a common integer type; `start` defaults to `1`.
+
 # Example
 ```julia
-space = Discrete(4)     # Actions: 1, 2, 3, 4
-space = Discrete(4, 0)  # Actions: 0, 1, 2, 3
+space = Discrete(4)            # Actions: 1, 2, 3, 4
+space = Discrete(4, 0)         # Actions: 0, 1, 2, 3
+space = Discrete(Int32(4), 0)  # Discrete{Int32} with actions 0, 1, 2, 3
 ```
 """
 struct Discrete{T <: Integer} <: AbstractSpace
     n::T
     start::T
-    function Discrete(n::T, start::T = 1) where {T <: Integer}
+    function Discrete(n::T, start::T) where {T <: Integer}
         @assert n > 0 "n must be positive"
         return new{T}(n, start)
     end
 end
+
+Discrete(n::Integer) = Discrete(n, one(n))
+Discrete(n::Integer, start::Integer) = Discrete(promote(n, start)...)
 
 Base.ndims(::Discrete) = 1
 
@@ -373,6 +405,10 @@ Base.eltype(::Discrete{T}) where {T <: Integer} = T
 function Base.isequal(disc1::Discrete, disc2::Discrete)
     return disc1.n == disc2.n && disc1.start == disc2.start
 end
+
+Base.:(==)(disc1::Discrete, disc2::Discrete) = isequal(disc1, disc2)
+
+Base.hash(d::Discrete, h::UInt) = hash(d.start, hash(d.n, hash(:Discrete, h)))
 
 """
     rand([rng], space::Discrete)
@@ -434,6 +470,7 @@ end
 # ------------------------------------------------------------
 
 export AbstractPolicy, RandomPolicy, ConstantPolicy
+export predict_batch
 
 """
     AbstractPolicy
@@ -443,8 +480,24 @@ Abstract type for policies. Subtypes are callable with signature:
     (policy::AbstractPolicy)(obs; deterministic::Bool = true, rng::AbstractRNG = Random.default_rng())
 
 Return env-space actions for a single observation or a vector of observations.
+For a batched array of observations, use [`predict_batch`](@ref).
 """
 abstract type AbstractPolicy end
+
+"""
+    predict_batch(policy::AbstractPolicy, obs_batch, n_envs::Integer; deterministic::Bool = true, rng::AbstractRNG = Random.default_rng())
+
+Return a vector of `n_envs` env-space actions for the batched observations `obs_batch`,
+for example an array of size `(size(observation_space(penv))..., n_envs)`.
+
+The default calls `policy(obs_batch; deterministic, rng)`.
+"""
+function predict_batch(
+        policy::AbstractPolicy, obs_batch, n_envs::Integer;
+        deterministic::Bool = true, rng::AbstractRNG = Random.default_rng()
+    )
+    return policy(obs_batch; deterministic, rng)
+end
 
 """
     RandomPolicy(action_space)
@@ -468,6 +521,20 @@ function (rp::RandomPolicy)(obs; deterministic::Bool = true, rng::AbstractRNG = 
     return rand(rng, rp.action_space)
 end
 
+function (rp::RandomPolicy)(
+        obs::AbstractVector{<:AbstractArray};
+        deterministic::Bool = true, rng::AbstractRNG = Random.default_rng()
+    )
+    return rand(rng, rp.action_space, length(obs))
+end
+
+function predict_batch(
+        rp::RandomPolicy, obs_batch, n_envs::Integer;
+        deterministic::Bool = true, rng::AbstractRNG = Random.default_rng()
+    )
+    return rand(rng, rp.action_space, n_envs)
+end
+
 function RandomPolicy(env::Union{AbstractEnv, AbstractParallelEnv})
     return RandomPolicy(action_space(env))
 end
@@ -478,6 +545,9 @@ end
 
 A policy that returns a constant action. Will throw an error if deterministic is false.
 Will warn if rng is not nothing. Will not use the rng.
+
+For a vector of observations it returns one copy of the action per observation.
+[`predict_batch`](@ref) accepts any `rng` without a warning.
 
 # Examples
 ```julia
@@ -494,6 +564,23 @@ function (cp::ConstantPolicy)(obs; deterministic::Bool = true, rng::Union{Nothin
     !deterministic && error("ConstantPolicy is deterministic")
     !isnothing(rng) && @warn "rng is not used by ConstantPolicy"
     return cp.action
+end
+
+function (cp::ConstantPolicy)(
+        obs::AbstractVector{<:AbstractArray};
+        deterministic::Bool = true, rng::Union{Nothing, AbstractRNG} = nothing
+    )
+    !deterministic && error("ConstantPolicy is deterministic")
+    !isnothing(rng) && @warn "rng is not used by ConstantPolicy"
+    return fill(cp.action, length(obs))
+end
+
+function predict_batch(
+        cp::ConstantPolicy, obs_batch, n_envs::Integer;
+        deterministic::Bool = true, rng::AbstractRNG = Random.default_rng()
+    )
+    !deterministic && error("ConstantPolicy is deterministic")
+    return fill(cp.action, n_envs)
 end
 
 # ------------------------------------------------------------

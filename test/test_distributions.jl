@@ -4,6 +4,8 @@ using DrillInterface
 using Random
 using Distributions
 using LinearAlgebra
+using Zygote: Zygote
+using Enzyme: Enzyme
 include("setup.jl")
 using .TestSetup
 
@@ -140,6 +142,50 @@ end
     end
 end
 
+@testset "BatchedCategorical edge cases" begin
+    d = Drill.DrillDistributions.BatchedCategorical()
+    DD = Drill.DrillDistributions
+
+    @testset "entropy with a zero probability" begin
+        probs = [1.0f0; 0.0f0;;]
+        @test DD.entropy(d, probs) == [0.0f0;;]
+        entropy_fn = DD.entropy
+        f(p) = sum(entropy_fn(d, p))
+        g_zygote = only(Zygote.gradient(f, probs))
+        g_enzyme = only(Enzyme.gradient(Enzyme.Reverse, f, probs))
+        @test all(isfinite, g_zygote)
+        @test all(isfinite, g_enzyme)
+        # Interior probabilities: d/dp (-p log p) = -(log p + 1); a zero entry gets zero gradient.
+        q = [0.7f0; 0.3f0; 0.0f0;;]
+        expected = [-(log(0.7f0) + 1); -(log(0.3f0) + 1); 0.0f0;;]
+        @test only(Zygote.gradient(f, q)) ≈ expected
+        @test only(Enzyme.gradient(Enzyme.Reverse, f, q)) ≈ expected
+    end
+
+    @testset "logpdf with a zero probability" begin
+        probs = [1.0f0; 0.0f0;;]
+        x = [0.0f0; 1.0f0;;]
+        logp = DD.logpdf(d, x, probs)
+        @test all(isfinite, logp)
+        @test logp == [log(eps(Float32));;]
+    end
+
+    @testset "mode tie-break picks the smallest index" begin
+        @test DD.mode(d, [0.5f0; 0.5f0;;]) == [1.0f0; 0.0f0;;]
+        @test DD.mode(d, [0.25f0; 0.375f0; 0.375f0;;]) == [0.0f0; 1.0f0; 0.0f0;;]
+        @test DD.mode(d, fill(0.25f0, 4, 3)) == repeat([1.0f0; 0.0f0; 0.0f0; 0.0f0;;], 1, 3)
+    end
+
+    @testset "rand with probabilities summing below one" begin
+        n = 10_000
+        probs = repeat([0.5f0; 0.499f0;;], 1, n)
+        @test all(sum(probs; dims = 1) .< 1 - eps(Float32))
+        x = rand(MersenneTwister(1), d, probs)
+        @test all(sum(x; dims = 1) .== 1)
+        @test all(v -> v == 0 || v == 1, x)
+    end
+end
+
 @testset "DiagGaussian constructor" begin
     same_outputs = Bool[]
 
@@ -167,4 +213,31 @@ end
         logpdfs = Drill.DrillDistributions.logpdf.(ds, eachslice(x_batch, dims = ndims(x_batch)))
         true
     end
+end
+
+@testset "BatchedSquashedDiagGaussian sample_and_logpdf" begin
+    d = BatchedSquashedDiagGaussian()
+    mean = randn(Random.Xoshiro(1), Float32, 3, 6) .* 0.5f0
+    log_std = fill(-1.0f0, 3, 1)
+    actions, log_probs = sample_and_logpdf(Random.Xoshiro(2), d, mean, log_std)
+    @test size(actions) == size(mean)
+    @test vec(log_probs) ≈ vec(Drill.DrillDistributions.logpdf(d, actions, mean, log_std)) rtol = 1.0f-3
+    @test actions == rand(Random.Xoshiro(2), d, mean, log_std)
+    @test eltype(log_probs) == Float32
+
+    # Saturated tanh: exact log-density from the pre-tanh sample stays finite.
+    sat_mean = fill(10.0f0, 3, 6)
+    sat_actions, sat_log_probs = sample_and_logpdf(Random.Xoshiro(3), d, sat_mean, log_std)
+    @test all(==(1.0f0), sat_actions)
+    @test all(isfinite, sat_log_probs)
+
+    # log_std is clamped to [-20, 2].
+    big_std = fill(5.0f0, 3, 1)
+    clamped_std = fill(2.0f0, 3, 1)
+    _, lp_big = sample_and_logpdf(Random.Xoshiro(4), d, mean, big_std)
+    _, lp_clamped = sample_and_logpdf(Random.Xoshiro(4), d, mean, clamped_std)
+    @test lp_big ≈ lp_clamped
+    x = rand(Random.Xoshiro(5), d, mean, clamped_std)
+    @test Drill.DrillDistributions.logpdf(d, x, mean, big_std) ≈ Drill.DrillDistributions.logpdf(d, x, mean, clamped_std)
+    @test Drill.DrillDistributions.entropy(d, mean, big_std) ≈ Drill.DrillDistributions.entropy(d, mean, clamped_std)
 end

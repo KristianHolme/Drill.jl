@@ -15,23 +15,23 @@ function collect_trajectory(
     actions = []
     rewards = []
     while !(terminated(env) || truncated(env))
-        observation = observe(env)
+        # Copy: the env may own the returned array.
+        observation = copy(observe(env))
         obs_to_agent = copy(observation)
         if env isa ScalingWrapperEnv
             unscale_observation!(observation, env)
         end
-        original_observation = observation
-        push!(observations, original_observation)
+        push!(observations, observation)
         if norm_env !== nothing
             normalize_obs!(obs_to_agent, norm_env)
         end
 
         agent_actions = predict_actions([obs_to_agent]; deterministic, rng)
         agent_action = first(agent_actions)
+        env_action = copy(agent_action)
         if env isa ScalingWrapperEnv
-            unscale_action!(agent_action, env)
+            unscale_action!(env_action, env)
         end
-        env_action = agent_action
         push!(actions, env_action)
         reward = act!(env, agent_action)
 
@@ -41,7 +41,10 @@ function collect_trajectory(
             break
         end
     end
-    final_observation = observe(env)
+    final_observation = copy(observe(env))
+    if env isa ScalingWrapperEnv
+        unscale_observation!(final_observation, env)
+    end
     push!(observations, final_observation)
     # FIXME: this doesn't really work as expected, the change here is not affecting the real env
     env = set_training(env, original_training)
