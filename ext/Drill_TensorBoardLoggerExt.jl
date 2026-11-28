@@ -10,12 +10,12 @@ end
 
 Base.convert(::Type{AbstractTrainingLogger}, tb::TensorBoardLogger.TBLogger) = TBLoggerBackend(tb, 0)
 
-function Drill.set_step!(lg::TBLoggerBackend, s::Int)
+function Drill.set_step!(lg::TBLoggerBackend, s::Integer)
     lg.current_step = s
     return TensorBoardLogger.set_step!(lg.tb, s)
 end
 
-function Drill.increment_step!(lg::TBLoggerBackend, Δ::Int)
+function Drill.increment_step!(lg::TBLoggerBackend, Δ::Integer)
     lg.current_step += Δ
     TensorBoardLogger.set_step!(lg.tb, lg.current_step)
     return lg.current_step

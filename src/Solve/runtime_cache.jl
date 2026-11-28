@@ -12,8 +12,8 @@ canonicalize_device_batch(dev, obs_batch) = obs_batch
 # for a cache or policy (overridden in Drill_ReactantExt).
 reactant_cache_entry_count(::Any) = 0
 
-rollout_inference_state(st) = st
-deployment_inference_state(st) = st
+rollout_inference_state(st) = Lux.testmode(st)
+deployment_inference_state(st) = Lux.testmode(st)
 
 _runtime_model(model_or_cache) = hasproperty(model_or_cache, :model) ? model_or_cache.model : model_or_cache
 

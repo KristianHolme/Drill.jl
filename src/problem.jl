@@ -18,6 +18,8 @@ function _spaces_compatible(a, b)
     return typeof(a) == typeof(b) && size(a) == size(b) && eltype(a) == eltype(b)
 end
 
+_spaces_compatible(a::Discrete, b::Discrete) = isequal(a, b)
+
 function check_compatible(prob::RLProblem, alg::AbstractAlgorithm)
     env_obs_space = observation_space(prob.env)
     env_action_space = action_space(prob.env)

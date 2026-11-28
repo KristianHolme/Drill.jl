@@ -7,7 +7,7 @@ import Random: AbstractRNG, rand, randn
 export DiagGaussian, SquashedDiagGaussian
 export BatchedCategorical, BatchedDiagGaussian, BatchedSquashedDiagGaussian
 
-export logpdf, entropy, mode
+export logpdf, entropy, mode, sample_and_logpdf
 
 
 abstract type AbstractDistribution end

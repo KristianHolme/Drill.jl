@@ -1,14 +1,14 @@
 module Models
 
 import Lux
-using Lux: AbstractLuxLayer, Chain, Dense, ReshapeLayer, orthogonal, zeros32
+using Lux: AbstractLuxLayer, Chain, Dense, ReshapeLayer, orthogonal
 using Random: AbstractRNG, default_rng
 
 import DrillInterface: AbstractSpace, Box, Discrete, action_space, observation_space
 using DrillInterface: batch
 
 using ..DrillDistributions: BatchedCategorical, BatchedDiagGaussian, BatchedSquashedDiagGaussian,
-    logpdf, entropy, mode
+    logpdf, entropy, mode, sample_and_logpdf
 
 include("types.jl")
 include("model_types.jl")
@@ -22,7 +22,8 @@ include("model_methods.jl")
 export AbstractModel, AbstractActorCriticModel, AbstractNoise, AbstractWeightInitializer
 export CriticType, QCritic, VCritic
 export FeatureSharing, SharedFeatures, SeparateFeatures
-export StateIndependantNoise, StateDependentNoise, NoNoise
+export StateIndependentNoise, StateDependentNoise, NoNoise
+Base.@deprecate_binding StateIndependantNoise StateIndependentNoise true
 export ContinuousActorCriticModel, DiscreteActorCriticModel, ActorCriticModel
 export OrthogonalInitializer
 export predict_actions, predict_values, evaluate_actions, action_log_prob,

@@ -1,6 +1,6 @@
 using Test
 using Drill
-using DrillInterface: Box, Discrete
+using DrillInterface: Box, Discrete, RandomPolicy, ConstantPolicy, predict_batch
 using Random
 
 @testset "Box space creation and properties" begin
@@ -389,4 +389,129 @@ end
     @test_throws AssertionError process_action(5, space_neg, alg)
     @test_throws AssertionError process_action(0, space_neg, alg)
     @test_throws AssertionError process_action(6, space_neg, alg)
+end
+
+@testset "Box equality and hashing" begin
+    a = Box(Float32[-1.0, -2.0], Float32[1.0, 3.0])
+    b = Box(Float32[-1.0, -2.0], Float32[1.0, 3.0])
+    c = Box(Float32[-1.0, -2.0], Float32[1.0, 4.0])
+    d = Box(Float64[-1.0, -2.0], Float64[1.0, 3.0])
+
+    @test a == b
+    @test a != c
+    @test a != d
+    @test hash(a) == hash(b)
+    @test hash(a) != hash(c)
+    @test hash(a) != hash(d)
+
+    dict = Dict(a => "a")
+    @test dict[b] == "a"
+    @test !haskey(dict, c)
+    @test !haskey(dict, d)
+    @test length(Set([a, b, c, d])) == 3
+end
+
+@testset "Discrete equality and hashing" begin
+    a = Discrete(5, 0)
+    b = Discrete(5, 0)
+    c = Discrete(5, 1)
+    d = Discrete(Int32(5), Int32(0))
+
+    @test a == b
+    @test a != c
+    @test a == d
+    @test isequal(a, d)
+    @test hash(a) == hash(b)
+    @test hash(a) == hash(d)
+    @test hash(a) != hash(c)
+
+    dict = Dict(a => "a")
+    @test dict[b] == "a"
+    @test dict[d] == "a"
+    @test !haskey(dict, c)
+    @test length(Set([a, b, c, d])) == 2
+end
+
+@testset "Discrete constructor with non-Int integers" begin
+    space = Discrete(Int32(4))
+    @test space isa Discrete{Int32}
+    @test space.n == 4
+    @test space.start == 1
+
+    space0 = Discrete(Int32(4), 0)
+    @test space0 isa Discrete{Int64}
+    @test space0.n == 4
+    @test space0.start == 0
+
+    space32 = Discrete(Int32(4), Int32(0))
+    @test space32 isa Discrete{Int32}
+    @test eltype(space32) == Int32
+    @test rand(MersenneTwister(1), space32) in space32
+    @test_throws AssertionError Discrete(Int32(0))
+end
+
+@testset "Random sampling from unbounded Box" begin
+    rng = MersenneTwister(7)
+    spaces = [
+        Box(fill(-Inf32, 3), fill(Inf32, 3)),
+        Box(Float32[-1.0, 2.0, 0.0], fill(Inf32, 3)),
+        Box(fill(-Inf32, 3), Float32[1.0, -2.0, 0.0]),
+        Box(Float32[-1.0, -Inf, 0.0, -Inf], Float32[1.0, Inf, Inf, 5.0]),
+        Box(fill(-Inf, 2, 2), fill(Inf, 2, 2)),
+    ]
+    for space in spaces
+        for _ in 1:200
+            sample = rand(rng, space)
+            @test size(sample) == space.shape
+            @test eltype(sample) == eltype(space)
+            @test all(isfinite, sample)
+            @test sample in space
+        end
+        samples = rand(rng, space, 10)
+        @test length(samples) == 10
+        @test all(s -> s in space, samples)
+    end
+
+    mixed = Box(Float32[-1.0, -Inf, 0.0, -Inf], Float32[1.0, Inf, Inf, 5.0])
+    samples = stack(rand(rng, mixed, 2000))
+    @test all(-1.0f0 .<= samples[1, :] .<= 1.0f0)
+    @test all(samples[3, :] .>= 0.0f0)
+    @test all(samples[4, :] .<= 5.0f0)
+    @test any(samples[2, :] .< 0.0f0) && any(samples[2, :] .> 0.0f0)
+
+    finite = Box(Float32[-1.0, -2.0], Float32[1.0, 3.0])
+    expected = rand(MersenneTwister(3), Float32, 2) .* (finite.high .- finite.low) .+ finite.low
+    @test rand(MersenneTwister(3), finite) == expected
+end
+
+@testset "RandomPolicy and ConstantPolicy with batched observations" begin
+    obs = [rand(Float32, 3) for _ in 1:4]
+    obs_batch = stack(obs)
+
+    box = Box(-1.0f0, 1.0f0, (2,))
+    rp = RandomPolicy(box)
+    actions = rp(obs; rng = MersenneTwister(1))
+    @test length(actions) == 4
+    @test all(a -> a in box, actions)
+    @test actions == rand(MersenneTwister(1), box, 4)
+    @test rp(obs[1]; rng = MersenneTwister(1)) in box
+
+    actions = predict_batch(rp, obs_batch, 4; rng = MersenneTwister(1))
+    @test actions == rand(MersenneTwister(1), box, 4)
+
+    rpd = RandomPolicy(Discrete(3, 0))
+    actions = predict_batch(rpd, obs_batch, 4; rng = MersenneTwister(2))
+    @test length(actions) == 4
+    @test all(a -> a in Discrete(3, 0), actions)
+    @test length(rpd(obs; rng = MersenneTwister(2))) == 4
+
+    cp = ConstantPolicy([0.5f0])
+    @test cp(obs) == fill([0.5f0], 4)
+    @test cp(obs[1]) == [0.5f0]
+    @test_throws ErrorException cp(obs; deterministic = false)
+    @test_logs (:warn, "rng is not used by ConstantPolicy") cp(obs; rng = MersenneTwister(1))
+
+    @test (@test_logs predict_batch(cp, obs_batch, 4)) == fill([0.5f0], 4)
+    @test (@test_logs predict_batch(cp, obs_batch, 3; rng = MersenneTwister(1))) == fill([0.5f0], 3)
+    @test_throws ErrorException predict_batch(cp, obs_batch, 4; deterministic = false)
 end
