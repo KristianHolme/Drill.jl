@@ -36,6 +36,25 @@ using .TestSetup
 
     @test isequal(scaled_env.orig_observation_space, observation_space(base_env))
     @test isequal(scaled_env.orig_action_space, action_space(base_env))
+
+    @test isconcretetype(typeof(scaled_env))
+    @test scaled_env.obs_scale_factor isa Vector{Float32}
+    @test scaled_env.obs_offset isa Vector{Float32}
+    @test scaled_env.act_scale_factor isa Vector{Float32}
+    @test scaled_env.act_offset isa Vector{Float32}
+end
+
+@testset "ScalingWrapperEnv matrix observation scaling factors" begin
+    struct MatrixObsScalingEnv <: AbstractEnv end
+    DrillInterface.observation_space(::MatrixObsScalingEnv) = Box(zeros(Float32, 2, 3), fill(4.0f0, 2, 3))
+    DrillInterface.action_space(::MatrixObsScalingEnv) = Box(Float32[-2.0], Float32[2.0])
+    DrillInterface.observe(::MatrixObsScalingEnv) = fill(2.0f0, 2, 3)
+
+    scaled_env = ScalingWrapperEnv(MatrixObsScalingEnv())
+    @test scaled_env.obs_scale_factor isa Matrix{Float32}
+    @test scaled_env.obs_offset isa Matrix{Float32}
+    @test scaled_env.act_scale_factor isa Vector{Float32}
+    @test observe(scaled_env) == zeros(Float32, 2, 3)
 end
 
 @testset "ScalingWrapperEnv observation scaling" begin

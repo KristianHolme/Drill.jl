@@ -52,12 +52,13 @@ function extract_features(model::ContinuousActorCriticModel{O, A, N, C, Separate
 end
 
 """
-    actor_features(model::ContinuousActorCriticModel, obs, ps, st) -> (feats, st)
-    critic_features(model::ContinuousActorCriticModel, obs, ps, st) -> (feats, st)
+    actor_features(model, obs, ps, st) -> (feats, st)
+    critic_features(model, obs, ps, st) -> (feats, st)
 
 Features for the actor or the critic head alone. `ps` and `st` need only the parameters
 and states of that feature extractor: `feature_extractor` with shared features,
 `actor_feature_extractor` or `critic_feature_extractor` with separate features.
+Defined for `ContinuousActorCriticModel` and `DiscreteActorCriticModel`.
 """
 function actor_features(model::ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, SharedFeatures}, obs::AbstractArray, ps, st)
     feats, feats_st = model.feature_extractor(obs, ps.feature_extractor, st.feature_extractor)
@@ -73,6 +74,24 @@ critic_features(model::ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, Sh
     actor_features(model, obs, ps, st)
 
 function critic_features(model::ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, SeparateFeatures}, obs::AbstractArray, ps, st)
+    feats, feats_st = model.feature_extractor(obs, ps.critic_feature_extractor, st.critic_feature_extractor)
+    return feats, merge(st, (; critic_feature_extractor = feats_st))
+end
+
+function actor_features(model::DiscreteActorCriticModel{<:Any, <:Any, SharedFeatures}, obs::AbstractArray, ps, st)
+    feats, feats_st = model.feature_extractor(obs, ps.feature_extractor, st.feature_extractor)
+    return feats, merge(st, (; feature_extractor = feats_st))
+end
+
+function actor_features(model::DiscreteActorCriticModel{<:Any, <:Any, SeparateFeatures}, obs::AbstractArray, ps, st)
+    feats, feats_st = model.feature_extractor(obs, ps.actor_feature_extractor, st.actor_feature_extractor)
+    return feats, merge(st, (; actor_feature_extractor = feats_st))
+end
+
+critic_features(model::DiscreteActorCriticModel{<:Any, <:Any, SharedFeatures}, obs::AbstractArray, ps, st) =
+    actor_features(model, obs, ps, st)
+
+function critic_features(model::DiscreteActorCriticModel{<:Any, <:Any, SeparateFeatures}, obs::AbstractArray, ps, st)
     feats, feats_st = model.feature_extractor(obs, ps.critic_feature_extractor, st.critic_feature_extractor)
     return feats, merge(st, (; critic_feature_extractor = feats_st))
 end

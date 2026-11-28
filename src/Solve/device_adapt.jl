@@ -27,5 +27,6 @@ function adapt_structure(to::AbstractDevice, cache::RLCache)
         cache.timer,
         nothing,
         cache.workspace,
+        current_device(parameters(new_learner)),
     )
 end

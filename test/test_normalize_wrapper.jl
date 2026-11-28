@@ -10,6 +10,10 @@ using .TestSetup
     using Drill: RunningMeanStd, update!, update_from_moments!
 
     rms = RunningMeanStd{Float32}((3,))
+    @test rms isa RunningMeanStd{Float32, 1}
+    @test rms.mean isa Vector{Float32}
+    @test RunningMeanStd(Float64, (2, 2)) isa RunningMeanStd{Float64, 2}
+    @test RunningMeanStd((2,)) isa RunningMeanStd{Float32, 1}
     @test size(rms.mean) == (3,)
     @test size(rms.var) == (3,)
     @test rms.count == 0
@@ -57,6 +61,7 @@ end
     @test rms_single.var[1] ≈ 0.0f0
 
     rms_scalar = RunningMeanStd{Float32}(())
+    @test rms_scalar isa RunningMeanStd{Float32, 0}
     scalar_batch = reshape(Float32[1.0, 2.0, 3.0], 1, 3)
     update!(rms_scalar, scalar_batch)
 
@@ -87,6 +92,36 @@ end
     @test norm_env.training == true
     @test norm_env.norm_obs == true
     @test norm_env.norm_reward == true
+
+    @test isconcretetype(typeof(norm_env))
+    @test norm_env.obs_rms isa RunningMeanStd{Float32, 1}
+    @test norm_env.ret_rms isa RunningMeanStd{Float32, 0}
+    @test norm_env.old_obs isa Matrix{Float32}
+    @test set_training(norm_env, false) isa typeof(norm_env)
+end
+
+@testset "RunningMeanStd update matches full-batch moments" begin
+    using Drill: RunningMeanStd, update!
+
+    rng = Random.Xoshiro(3)
+    data = randn(rng, Float32, 3, 40) .* Float32[1, 5, 10] .+ Float32[0, 2, -3]
+    rms = RunningMeanStd{Float32}((3,))
+    update!(rms, data[:, 1:15])
+    update!(rms, data[:, 16:40])
+    @test rms.count == 40
+    @test rms.mean ≈ vec(mean(data, dims = 2)) rtol = 1.0f-4
+    @test rms.var ≈ vec(var(data, dims = 2, corrected = false)) rtol = 1.0f-4
+end
+
+@testset "normalize_obs! normalizes and clips in place" begin
+    using Drill: RunningMeanStd, normalize_obs!
+
+    rms = RunningMeanStd{Float32}((2,))
+    rms.mean .= Float32[1, -1]
+    rms.var .= Float32[4, 0.01]
+    obs = Float32[3 1; -1 100]
+    normalize_obs!(obs, rms, 0.0f0, 5.0f0)
+    @test obs ≈ Float32[1 0; 0 5]
 end
 
 @testset "NormalizeWrapperEnv configuration options" begin

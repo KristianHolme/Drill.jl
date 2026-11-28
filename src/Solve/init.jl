@@ -102,6 +102,7 @@ function init(
         selected_verbosity.timer == 0 ? NoTimerOutput() : TimerOutput(),
         nothing,
         Dict{Symbol, Any}(),
+        current_device(parameters(learner)),
     )
     init_workspace!(cache, alg)
     return cache

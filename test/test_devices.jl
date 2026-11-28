@@ -20,8 +20,10 @@ using .TestSetup
     cache = init(RLProblem(continuous_env, layer), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(42))
 
     @test Drill.get_device(Drill.parameters(cache)) isa typeof(cpu_device())
+    @test cache.device isa typeof(cpu_device())
     cache_on_cpu = cache |> cpu_device()
     @test cache_on_cpu isa Drill.RLCache
+    @test cache_on_cpu.device isa typeof(cpu_device())
 
     initial_params = deepcopy(Drill.parameters(cache_on_cpu))
     cache_on_cpu.ad_type = AutoEnzyme()
@@ -308,7 +310,9 @@ end
     predict_actions(cache, observations; deterministic = true, rng = Random.Xoshiro(7))
     @test Drill.reactant_cache_entry_count(cache) > 0
 
+    @test cache.device isa Lux.ReactantDevice
     cache_cpu = cache |> cpu_device()
+    @test cache_cpu.device isa typeof(cpu_device())
     @test Drill.reactant_cache_entry_count(cache_cpu) == 0
 
     deployment_layer = extract_policy(cache)

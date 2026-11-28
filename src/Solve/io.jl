@@ -20,7 +20,7 @@ function load_model_params_and_state!(
         suffix::String = ".jld2",
     )
     file_path = endswith(path, suffix) ? path : path * suffix
-    dev = current_device(parameters(cache))
+    dev = cache.device
     data = load(file_path)
     model_key = haskey(data, "model") ? "model" : "layer"
     cache.model = data[model_key]

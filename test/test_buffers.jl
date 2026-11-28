@@ -587,6 +587,38 @@ end
     @test buffer.next_observations[1, stored] == buffer.observations[1, stored] .+ 1
 end
 
+@testset "_next_observations copies only when an env finished" begin
+    obs = Float32[1 2 3; 4 5 6]
+    final_obs = Float32[7 8 9; 10 11 12]
+    @test Drill.Solve._next_observations(obs, final_obs, falses(3), falses(3)) === obs
+    next_obs = Drill.Solve._next_observations(obs, final_obs, [false, true, false], [false, false, true])
+    @test next_obs !== obs
+    @test next_obs == Float32[1 8 9; 4 11 12]
+    @test obs == Float32[1 2 3; 4 5 6]
+end
+
+@testset "get_action_and_values return types" begin
+    box_env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:3])
+    box_layer = ActorCriticModel(observation_space(box_env), action_space(box_env); hidden_dims = [8])
+    box_cache = init(RLProblem(box_env, box_layer), PPO(; n_steps = 4, batch_size = 4); max_steps = 16, verbosity = 0, rng = Random.Xoshiro(1))
+    actions, values, logprobs = Drill.get_action_and_values(box_cache, observe(box_env))
+    @test actions isa Vector{<:AbstractVector{Float32}}
+    @test length(actions) == 3
+    @test values isa Vector{Float32}
+    @test logprobs isa Vector{Float32}
+
+    discrete_env = BroadcastedParallelEnv([RandomDiscreteEnv(Box(Float32[-1, -1], Float32[1, 1]), Discrete(3, 0)) for _ in 1:3])
+    discrete_space = action_space(discrete_env)
+    discrete_layer = ActorCriticModel(observation_space(discrete_env), discrete_space; hidden_dims = [8])
+    discrete_cache = init(RLProblem(discrete_env, discrete_layer), PPO(; n_steps = 4, batch_size = 4); max_steps = 16, verbosity = 0, rng = Random.Xoshiro(1))
+    actions, values, logprobs = Drill.get_action_and_values(discrete_cache, observe(discrete_env))
+    @test actions isa Vector{<:Integer}
+    @test length(actions) == 3
+    @test all(a -> a in discrete_space, actions)
+    batched, _, _ = Drill.Solve._rollout_actions_values(discrete_cache, observe(discrete_env))
+    @test size(batched) == (1, 3)
+end
+
 @testset "ReplayBuffer sampling and data loader" begin
     obs_space = Box(-1.0f0, 1.0f0, (3, 2))
     act_space = Box(-1.0f0, 1.0f0, (2,))

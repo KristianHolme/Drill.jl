@@ -5,16 +5,16 @@
 
 Lightweight inference policy holding a trained model, Lux parameters/states, the environment action space, and an [`AbstractActionAdapter`](@ref). Built via [`extract_policy`](@ref); callable on batched or single observations to produce environment actions.
 """
-mutable struct NeuralPolicy{L, AD, S} <: AbstractPolicy
+mutable struct NeuralPolicy{L, P, S, AS, AD} <: AbstractPolicy
     model::L
-    params
+    params::P
     states::S
-    action_space
+    action_space::AS
     adapter::AD
     cache
 end
 
-function NeuralPolicy(model::L, params, states::S, action_space, adapter::AD) where {L, AD, S}
+function NeuralPolicy(model, params, states, action_space, adapter)
     return NeuralPolicy(model, params, states, action_space, adapter, nothing)
 end
 
@@ -112,9 +112,9 @@ end
 
 Wraps a [`NeuralPolicy`](@ref) (or compatible policy) with observation normalization from a [`NormalizeWrapperEnv`](@ref), matching training-time obs scaling at deployment.
 """
-struct NormWrapperPolicy{P <: AbstractPolicy, T <: AbstractFloat} <: AbstractPolicy
+struct NormWrapperPolicy{P <: AbstractPolicy, T <: AbstractFloat, N} <: AbstractPolicy
     policy::P
-    obs_rms::RunningMeanStd{T}
+    obs_rms::RunningMeanStd{T, N}
     eps::T
     clip_obs::T
 end

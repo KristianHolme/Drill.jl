@@ -202,6 +202,47 @@ end
     @test length(continuous_eval_log_probs) == 1
 end
 
+@testset "DiscreteActorCriticModel actor and critic features" begin
+    obs_space = Box(Float32[-1.0, -1.0, -1.0], Float32[1.0, 1.0, 1.0])
+    act_space = Discrete(3, 1)
+    obs = rand(Random.Xoshiro(1), Float32, 3, 5)
+    for shared_features in (true, false)
+        layer = DiscreteActorCriticModel(obs_space, act_space; shared_features)
+        ps, st = Lux.setup(Random.Xoshiro(2), layer)
+        actor_ref, critic_ref, _ = Drill.extract_features(layer, obs, ps, st)
+        actor_feats, actor_st = Drill.actor_features(layer, obs, ps, st)
+        critic_feats, critic_st = Drill.critic_features(layer, obs, ps, st)
+        @test actor_feats ≈ actor_ref
+        @test critic_feats ≈ critic_ref
+        @test keys(actor_st) == keys(st)
+        @test keys(critic_st) == keys(st)
+
+        values, _ = predict_values(layer, obs, ps, st)
+        values_ref, _ = Drill.get_values_from_features(layer, critic_ref, ps, st)
+        @test values ≈ vec(values_ref)
+        actions, _ = Drill.predict_actions(layer, obs, ps, st; deterministic = true)
+        logits_ref, _ = Drill.get_actions_from_features(layer, actor_ref, ps, st)
+        @test Drill.onehotbatch_to_discrete(actions, act_space) == [argmax(c) for c in eachcol(logits_ref)]
+    end
+end
+
+@testset "NeuralPolicy has concrete field types" begin
+    obs_space = Box(Float32[-1.0, -1.0], Float32[1.0, 1.0])
+    act_space = Box(Float32[-2.0], Float32[2.0])
+    layer = ContinuousActorCriticModel(obs_space, act_space)
+    ps, st = Lux.setup(Random.Xoshiro(1), layer)
+    policy = extract_policy(layer, ps, st, ClampAdapter())
+    @test policy isa Drill.NeuralPolicy{typeof(layer), typeof(ps), typeof(st), typeof(act_space), ClampAdapter}
+    @test policy.params === ps
+    @test policy(Float32[0.1, 0.2]) isa Vector{Float32}
+
+    discrete_layer = DiscreteActorCriticModel(obs_space, Discrete(3))
+    dps, dst = Lux.setup(Random.Xoshiro(1), discrete_layer)
+    discrete_policy = extract_policy(discrete_layer, dps, dst, DiscreteAdapter())
+    @test isconcretetype(fieldtype(typeof(discrete_policy), :params))
+    @test isconcretetype(fieldtype(typeof(discrete_policy), :action_space))
+end
+
 @testset "DiscreteActorCriticModel edge cases" begin
     obs_space = Box(Float32[-1.0], Float32[1.0])
     single_action_space = Discrete(1, 0)

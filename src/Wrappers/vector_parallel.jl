@@ -53,19 +53,20 @@ function step!(penv::VectorParallelEnv, actions::AbstractVector)
     truncateds = Vector{Bool}(undef, n)
     infos = Vector{Any}(undef, n)
     obs = allocate_observations(space, n)
-    final_obs = allocate_observations(space, n)
+    # Columns of envs that did not finish stay zero.
+    final_obs = fill!(allocate_observations(space, n), zero(eltype(space)))
     _foreach_env(penv) do i
         env = penv.envs[i]
         rewards[i] = act!(env, actions[i])
         terminateds[i] = terminated(env)
         truncateds[i] = truncated(env)
         infos[i] = get_info(env)
-        observe!(observation_slot(final_obs, i), env)
+        obs_i = observation_slot(obs, i)
+        observe!(obs_i, env)
         if terminateds[i] || truncateds[i]
+            observation_slot(final_obs, i) .= obs_i
             reset!(env)
-            observe!(observation_slot(obs, i), env)
-        else
-            observation_slot(obs, i) .= observation_slot(final_obs, i)
+            observe!(obs_i, env)
         end
     end
     return obs, rewards, terminateds, truncateds, final_obs, _collect_infos(infos)
