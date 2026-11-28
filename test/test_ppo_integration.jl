@@ -100,3 +100,23 @@ end
         @test original_actions == loaded_actions
     end
 end
+
+@testset "PPO training with value clipping and a size-one last minibatch" begin
+    for (n_steps, n_envs, batch_size, kwargs) in (
+            (8, 2, 8, (; clip_range_vf = 0.2f0)),
+            (5, 2, 3, (;)),
+            (5, 2, 3, (; clip_range_vf = 0.2f0)),
+        )
+        env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:n_envs])
+        model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+        alg = PPO(; n_steps, batch_size, epochs = 2, kwargs...)
+        cache = init(
+            RLProblem(env, model), alg;
+            max_steps = 2 * n_steps * n_envs, verbosity = 0, rng = Random.Xoshiro(42), logger = NoTrainingLogger(),
+        )
+        solve!(cache)
+        @test cache.gradient_updates > 0
+        @test all(isfinite, cache.stats[:losses])
+        @test all(isfinite, cache.stats[:value_losses])
+    end
+end
