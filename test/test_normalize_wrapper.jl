@@ -436,3 +436,79 @@ end
     step!(env, [Float32[0.5, 0.5]])
     @test inner.state == state_before
 end
+
+mutable struct ConstRewardEnv{T <: AbstractFloat} <: AbstractEnv
+    reward::T
+    steps::Int
+end
+ConstRewardEnv(reward::T) where {T <: AbstractFloat} = ConstRewardEnv{T}(reward, 0)
+DrillInterface.observation_space(::ConstRewardEnv{T}) where {T} = Box(-one(T), one(T), (2,))
+DrillInterface.action_space(::ConstRewardEnv{T}) where {T} = Box(-one(T), one(T), (1,))
+DrillInterface.observe(env::ConstRewardEnv{T}) where {T} = T[env.steps / 10, 0]
+DrillInterface.terminated(env::ConstRewardEnv) = env.steps >= 5
+DrillInterface.truncated(::ConstRewardEnv) = false
+DrillInterface.get_info(::ConstRewardEnv) = Dict{String, Any}()
+function DrillInterface.act!(env::ConstRewardEnv, action)
+    env.steps += 1
+    return env.reward
+end
+function DrillInterface.reset!(env::ConstRewardEnv; seed = nothing)
+    env.steps = 0
+    return nothing
+end
+
+@testset "NormalizeWrapperEnv with one env keeps first-step reward scale" begin
+    env = NormalizeWrapperEnv(BroadcastedParallelEnv([ConstRewardEnv(2.0f0)]))
+    reset!(env)
+    _, rewards, _, _, _, _ = step!(env, [Float32[0.0]])
+    @test env.ret_rms.count == 1
+    @test rewards[1] ≈ 2.0f0
+    r = copy(rewards)
+    unnormalize_rewards!(r, env)
+    @test r[1] ≈ 2.0f0
+
+    # Once the return statistics have spread, the usual scale applies
+    _, rewards, _, _, _, _ = step!(env, [Float32[0.0]])
+    @test rewards[1] ≈ clamp(2.0f0 / sqrt(env.ret_rms.var[1] + env.epsilon), -10.0f0, 10.0f0)
+end
+
+@testset "set_training reaches NormalizeWrapperEnv under MonitorWrapperEnv" begin
+    env = MonitorWrapperEnv(NormalizeWrapperEnv(BroadcastedParallelEnv([ConstRewardEnv(1.0f0)])))
+    @test is_training(env)
+    eval_env = set_training(env, false)
+    @test eval_env isa MonitorWrapperEnv
+    @test !is_training(eval_env)
+    @test !eval_env.env.training
+    @test is_training(env)
+    @test is_training(set_training(eval_env, true))
+
+    plain = MonitorWrapperEnv(BroadcastedParallelEnv([ConstRewardEnv(1.0f0)]))
+    @test set_training(plain, false) === plain
+end
+
+@testset "update_from_moments! stays accurate at high counts" begin
+    using Drill: RunningMeanStd, update_from_moments!
+    rms = RunningMeanStd{Float32}((1,))
+    rms.mean .= 5.0f0
+    rms.var .= 2.0f0
+    rms.count = 2^25 + 1
+    update_from_moments!(rms, fill(5.0f0, 1, 1), fill(2.0f0, 1, 1), 3)
+    @test rms.count == 2^25 + 4
+    @test rms.mean[1] ≈ 5.0f0
+    @test rms.var[1] ≈ 2.0f0
+    @test isfinite(rms.var[1])
+
+    update_from_moments!(rms, fill(6.0f0, 1, 1), fill(0.0f0, 1, 1), 2^25 + 4)
+    @test rms.mean[1] ≈ 5.5f0
+    @test rms.var[1] ≈ 1.25f0
+end
+
+@testset "NormalizeWrapperEnv element type follows the env" begin
+    env64 = NormalizeWrapperEnv(BroadcastedParallelEnv([ConstRewardEnv(1.0)]))
+    @test env64 isa NormalizeWrapperEnv{<:Any, Float64}
+    reset!(env64)
+    _, rewards, _, _, _, _ = step!(env64, [[0.0]])
+    @test eltype(rewards) == Float64
+    env32 = NormalizeWrapperEnv(BroadcastedParallelEnv([ConstRewardEnv(1.0f0)]))
+    @test env32 isa NormalizeWrapperEnv{<:Any, Float32}
+end

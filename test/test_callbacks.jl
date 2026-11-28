@@ -96,6 +96,27 @@ end
     @test steps_taken(cache) == 512
 end
 
+struct CountingAlgorithm <: Drill.AbstractAlgorithm end
+Drill.Algorithms.action_adapter(::CountingAlgorithm, ::Box) = Drill.ClampAdapter()
+Drill.Algorithms.compatible(::CountingAlgorithm, ::Any) = true
+function Drill.Algorithms.init_learner(::CountingAlgorithm, model, ps, st; rng, device)
+    return Drill.Algorithms.PPOLearner(ps, st, nothing)
+end
+function Drill.Algorithms.train_step!(cache, ::CountingAlgorithm)
+    cache.steps_taken += 4
+    cache.gradient_updates += 1
+    return cache
+end
+
+@testset "solve! runs custom algorithms" begin
+    env = BroadcastedParallelEnv([CustomEnv() for _ in 1:2])
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [4])
+    cache = init(RLProblem(env, layer), CountingAlgorithm(); max_steps = 12, verbosity = 0, buffer = Any[])
+    solve!(cache)
+    @test cache.steps_taken == 12
+    @test cache.gradient_updates == 3
+end
+
 @testset "on_update_end" begin
     @testset "PPO fires after update and can stop early" begin
         alg = PPO(; ent_coef = 0.0f0, n_steps = 16, batch_size = 16, epochs = 2)

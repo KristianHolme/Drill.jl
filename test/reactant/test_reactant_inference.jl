@@ -123,6 +123,42 @@ end
     end
 end
 
+# The first optimizer leaf in a nested optimizer state
+function _first_opt_leaf(x)
+    x isa Drill.Solve.Optimisers.Leaf && return x
+    if x isa Union{NamedTuple, Tuple}
+        for v in values(x)
+            leaf = _first_opt_leaf(v)
+            leaf === nothing || return leaf
+        end
+    end
+    return nothing
+end
+
+@testset "Reactant checkpoint load keeps Adam bias-correction powers" begin
+    continuous_env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    continuous_obs_space = DrillInterface.observation_space(continuous_env)
+    continuous_action_space = DrillInterface.action_space(continuous_env)
+
+    Reactant.set_default_backend("cpu")
+    device = Lux.reactant_device()
+    layer = ActorCriticModel(continuous_obs_space, continuous_action_space; hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 2)
+    cache = init(RLProblem(continuous_env, layer), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(42), device)
+    solve!(cache)
+
+    host = cpu_device()
+    trained_beta = Float32.(collect(host(_first_opt_leaf(cache.learner.opt_state).state[3])))
+    @test all(trained_beta .< Float32.((0.9, 0.999)))
+
+    mktempdir() do dir
+        saved_path = save_model_params_and_state(cache, joinpath(dir, "ppo_agent"))
+        load_model_params_and_state!(cache, alg, saved_path)
+        loaded_beta = Float32.(collect(host(_first_opt_leaf(cache.learner.opt_state).state[3])))
+        @test loaded_beta ≈ trained_beta
+    end
+end
+
 @testset "Drill_ReactantExt ExplicitImports" begin
     ext = Base.get_extension(Drill, :Drill_ReactantExt)
     @test ext !== nothing

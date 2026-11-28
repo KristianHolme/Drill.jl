@@ -13,10 +13,4 @@ function _mark_complete!(cache::RLCache)
     return cache
 end
 
-function step!(cache::RLCache{<:Any, <:PPO})
-    return train_step!(cache, cache.alg)
-end
-
-function step!(cache::RLCache{<:Any, <:SAC})
-    return train_step!(cache, cache.alg)
-end
+step!(cache::RLCache) = train_step!(cache, cache.alg)

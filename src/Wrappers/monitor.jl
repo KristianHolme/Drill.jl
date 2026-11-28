@@ -85,6 +85,7 @@ function log_stats(env::MonitorWrapperEnv{E, T}, logger::AbstractTrainingLogger)
         log_scalar!(logger, "env/ep_rew_mean", mean(env.episode_stats.episode_returns))
         log_scalar!(logger, "env/ep_len_mean", mean(env.episode_stats.episode_lengths))
     end
+    log_stats(env.env, logger)
     return nothing
 end
 

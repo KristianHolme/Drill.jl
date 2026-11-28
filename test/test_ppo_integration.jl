@@ -3,6 +3,7 @@ using Drill
 using DrillInterface
 using Random
 using Enzyme
+using Lux: Lux
 include("setup.jl")
 using .TestSetup
 
@@ -99,6 +100,46 @@ end
         loaded_actions = predict_actions(new_cache, observations; deterministic = true, rng = Random.MersenneTwister(999))
         @test original_actions == loaded_actions
     end
+end
+
+@testset "extract_policy(cache) uses the env stack" begin
+    penv = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    norm_env = NormalizeWrapperEnv(penv)
+    env = MonitorWrapperEnv(norm_env)
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
+    cache = init(RLProblem(env, layer), PPO(; n_steps = 8, batch_size = 8, epochs = 1); max_steps = 16, verbosity = 0, rng = Random.Xoshiro(3))
+    solve!(cache)
+
+    policy = extract_policy(cache)
+    @test policy isa NormWrapperPolicy
+    @test policy.policy.action_space == action_space(env)
+    @test policy.obs_rms !== norm_env.obs_rms
+    @test policy.obs_rms.mean == norm_env.obs_rms.mean
+    mean_before = copy(policy.obs_rms.mean)
+    norm_env.obs_rms.mean .+= 1.0f0
+    @test policy.obs_rms.mean == mean_before
+
+    manual = extract_policy(cache.model, Drill.parameters(cache), Drill.states(cache), cache.adapter, norm_env)
+    @test manual.obs_rms !== norm_env.obs_rms
+
+    plain_cache = init(RLProblem(penv, layer), PPO(; n_steps = 8, batch_size = 8, epochs = 1); max_steps = 16, verbosity = 0)
+    @test extract_policy(plain_cache) isa NeuralPolicy
+end
+
+@testset "NeuralPolicy accepts a scalar Discrete observation" begin
+    model = DiscreteActorCriticModel(Discrete(5), Discrete(3); hidden_dims = [8])
+    ps, st = Lux.setup(Random.Xoshiro(0), model)
+    policy = extract_policy(model, ps, st, Drill.DiscreteAdapter())
+    action = policy(2)
+    @test action in Discrete(3)
+    @test policy([1, 2, 3]) isa AbstractVector
+end
+
+@testset "Inference states are in test mode" begin
+    st = Lux.initialstates(Random.Xoshiro(0), Lux.Chain(Lux.Dense(2 => 2), Lux.Dropout(0.5f0)))
+    @test st.layer_2.training == Val(true)
+    @test Drill.rollout_inference_state(st).layer_2.training == Val(false)
+    @test Drill.deployment_inference_state(st).layer_2.training == Val(false)
 end
 
 @testset "PPO training with value clipping and a size-one last minibatch" begin
