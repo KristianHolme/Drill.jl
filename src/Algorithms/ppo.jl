@@ -122,14 +122,6 @@ function PPO(;
     )
 end
 
-function make_optimizer(optimizer_type::Type{<:Optimisers.Adam}, alg::PPO)
-    return optimizer_type(eta = learning_rate(alg, 0), epsilon = 1.0f-5)
-end
-
-function make_optimizer(optimizer_type::Type{<:Optimisers.AbstractRule}, alg::PPO)
-    return optimizer_type(learning_rate(alg, 0))
-end
-
 """
     learning_rate(alg, progress)
 
@@ -149,6 +141,7 @@ uses_replay(::PPO) = false
 critic_type(::PPO) = VCritic()
 
 function normalize(advantages::AbstractVector{T}) where {T}
+    length(advantages) <= 1 && return zero(advantages)
     mean_adv = mean(advantages)
     std_adv = std(advantages)
     epsilon = T(1.0e-8)
@@ -166,12 +159,16 @@ function clip_range!(values, old_values, clip_range)
 end
 
 function clip_range(old_values, values, clip_range)
-    return old_values .+ clamp(values .- old_values, -clip_range, clip_range)
+    return @. old_values + clamp(values - old_values, -clip_range, clip_range)
 end
 
 
 #TODO: vectorize this?
 function normalize!(values::AbstractVector{T}) where {T}
+    if length(values) <= 1
+        fill!(values, zero(T))
+        return nothing
+    end
     mean_values = mean(values)
     std_values = std(values)
     epsilon = T(1.0e-8)
@@ -220,7 +217,8 @@ function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) wher
     values, log_probs, entropy, st = evaluate_actions(layer, observations, actions, ps, st)
     values = maybe_clip_range(old_values, values, alg.clip_vf_strategy)
 
-    r = exp.(log_probs - old_logprobs)
+    log_ratio = log_probs - old_logprobs
+    r = exp.(log_ratio)
     ratio_clipped = clamp.(r, 1 - alg.clip_range, 1 + alg.clip_range)
     p_loss = -mean(min.(r .* advantages, ratio_clipped .* advantages))
     ent_loss = -mean(entropy)
@@ -230,9 +228,7 @@ function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) wher
 
     # Calculate statistics
     clip_fraction = mean(r .!= ratio_clipped)
-    #approx kl div
-    log_ratio = log_probs - old_logprobs
-    approx_kl_div = mean(exp.(log_ratio) .- 1 .- log_ratio)
+    approx_kl_div = mean(r .- one(T) .- log_ratio)
 
     stats = (;
         policy_loss = p_loss,
@@ -248,23 +244,13 @@ function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) wher
 end
 
 
-# Helper function to process actions: ensure correct type and clipping for Box
-#TODO performance
-function process_action(action, action_space::Box{T}, ::PPO) where {T}
-    # First check if type conversion is needed
-    if eltype(action) != T
-        @warn "Action type mismatch: $(eltype(action)) != $T"
-        action = convert.(T, action)
-    end
-    # Then clip to bounds element-wise
-    action = clamp.(action, action_space.low, action_space.high)
-    return action
+# Convert a policy action to an environment action with the PPO action adapter
+function process_action(action, action_space::Box, alg::PPO)
+    return to_env(action_adapter(alg, action_space), action, action_space)
 end
 
-# Helper function to process actions: validate integer discrete actions
-function process_action(action::Integer, action_space::Discrete, ::PPO)
-    @assert action in action_space "Action $(action) is out of bounds for Discrete($(action_space.n), $(action_space.start))"
-    return action
+function process_action(action::Integer, action_space::Discrete, alg::PPO)
+    return to_env(action_adapter(alg, action_space), action, action_space)
 end
 
 function prepare_training_actions(actions::AbstractArray, action_space::Box)

@@ -3,6 +3,7 @@ module Utils
 import DrillInterface: act!, observe, reset!, terminated, truncated
 using DrillInterface: Box, Discrete
 
+import ..Adapters: ScaleAdapter, to_env
 import ..Wrappers: ScalingWrapperEnv, is_training, normalize_obs!, set_training,
     unscale_action!, unscale_observation!
 

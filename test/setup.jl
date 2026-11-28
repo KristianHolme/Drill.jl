@@ -7,7 +7,7 @@ using Drill.Lux
 
 export CustomEnv, InfiniteHorizonEnv, TrackingTargetEnv, SimpleRewardEnv,
     ConstantValueModel, ConstantObsWrapper, CustomShapedBoxEnv, RandomDiscreteEnv,
-    BufferObsEnv, compute_expected_gae
+    BufferObsEnv, ConstantAD, compute_expected_gae
 
 # Custom environment that gives a reward of 1.0 only at the final timestep of an episode.
 # Equivalent to CustomEnv in stable-baselines3 test_gae.py.
@@ -384,6 +384,20 @@ DrillInterface.get_info(::BufferObsEnv) = Dict{String, Any}()
 function DrillInterface.act!(env::BufferObsEnv, action::AbstractArray)
     env.last_action .= action
     return 0.0f0
+end
+
+# Lightweight dummy AD for tests that do not check gradient values.
+struct ConstantAD <: Lux.Training.AbstractADType end
+
+_ones_like(x::AbstractArray) = ones(eltype(x), size(x))
+_ones_like(x::NamedTuple) = map(_ones_like, x)
+_ones_like(x::Tuple) = map(_ones_like, x)
+_ones_like(x::Number) = one(x)
+_ones_like(::Any) = nothing
+
+function Drill.value_and_gradient(::ConstantAD, f::F, x, args...) where {F}
+    loss, aux = f(x, args...)
+    return loss, aux, _ones_like(x)
 end
 
 end # module

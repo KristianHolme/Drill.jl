@@ -4,9 +4,7 @@ function (model::ContinuousActorCriticModel)(obs::AbstractArray, ps, st; rng::Ab
     actor_feats, critic_feats, st = extract_features(model, obs, ps, st)
     action_means, st = get_actions_from_features(model, actor_feats, ps, st)
     values, st = get_values_from_features(model, critic_feats, ps, st)
-    d = _distribution_type(model)
-    actions = rand(rng, d, action_means, ps.log_std)
-    log_probs = logpdf(d, actions, action_means, ps.log_std)
+    actions, log_probs = _sample_and_logpdf(rng, _distribution_type(model), action_means, ps.log_std)
     return actions, vec(values), vec(log_probs), st
 end
 
@@ -18,9 +16,7 @@ function (model::ContinuousActorCriticModel{<:Any, <:Any, N, QCritic, <:Any, <:A
     actor_feats, critic_feats, st = extract_features(model, obs, ps, st)
     action_means, st = get_actions_from_features(model, actor_feats, ps, st)
     values, st = get_values_from_features(model, critic_feats, actions, ps, st)
-    d = _distribution_type(model)
-    actions = rand(rng, d, action_means, ps.log_std)
-    log_probs = logpdf(d, actions, action_means, ps.log_std)
+    actions, log_probs = _sample_and_logpdf(rng, _distribution_type(model), action_means, ps.log_std)
     return actions, values, vec(log_probs), st
 end
 
@@ -154,8 +150,22 @@ end
 
 function apply_q_head(layer::Lux.Parallel{<:Function, <:NamedTuple{(:layer_1, :layer_2)}}, feats, actions, ps, st)
     y_feats, feats_st = layer.layers.layer_1(feats, ps.layer_1, st.layer_1)
-    y_actions, actions_st = layer.layers.layer_2(actions, ps.layer_2, st.layer_2)
+    y_actions, actions_st = _apply_action_branch(layer.layers.layer_2, actions, ps.layer_2, st.layer_2)
     return layer.connection(y_feats, y_actions), (layer_1 = feats_st, layer_2 = actions_st)
+end
+
+_apply_action_branch(layer, actions, ps, st) = layer(actions, ps, st)
+
+# A flattened action branch is applied with a lazy reshape of a view instead of
+# `FlattenLayer`. Enzyme without runtime activity rejects `reshape` of a plain `Array` when
+# the actions are constant (critic loss) or the Dense parameters are constant (actor loss).
+function _apply_action_branch(
+        layer::Lux.Chain{<:NamedTuple{(:layer_1, :layer_2), <:Tuple{Lux.FlattenLayer, Lux.Dense}}},
+        actions, ps, st,
+    )
+    flat_actions = reshape(view(actions, ntuple(_ -> Colon(), ndims(actions))...), :, size(actions, ndims(actions)))
+    y, dense_st = layer.layers.layer_2(flat_actions, ps.layer_2, st.layer_2)
+    return y, (layer_1 = st.layer_1, layer_2 = dense_st)
 end
 
 # Helpers for batched distribution API

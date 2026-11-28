@@ -3,7 +3,6 @@ using Drill
 using DrillInterface
 using Random
 using UnicodePlots: UnicodePlots
-using Enzyme
 include("setup.jl")
 using .TestSetup
 
@@ -59,7 +58,10 @@ end
     env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
     model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
     alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1)
-    cache = init(RLProblem(env, model), alg; max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
     @test training_progress(cache) == 0
     step!(cache)
     @test training_progress(cache) == 0.25
@@ -71,7 +73,10 @@ end
     env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
     model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
     alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1, learning_rate = LinearSchedule(1.0f-3, 0))
-    cache = init(RLProblem(env, model), alg; max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
     @test learner_etas(cache.learner) == [1.0f-3]
     solve!(cache)
     # The rate is set after each rollout, at progress 1/4, 2/4, 3/4 and 1
@@ -80,7 +85,10 @@ end
 
     # A zero learning rate leaves the parameters unchanged: the update uses the new rate
     alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1, learning_rate = p -> p > 0 ? 0.0f0 : 1.0f-3)
-    cache = init(RLProblem(env, model), alg; max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
     ps = deepcopy(Drill.parameters(cache))
     step!(cache)
     @test cache.gradient_updates > 0
@@ -91,7 +99,10 @@ end
     env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
     model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
     alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1, learning_rate = 2.0f-3)
-    cache = init(RLProblem(env, model), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(1))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 32, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
     solve!(cache)
     @test all(==(2.0f-3), cache.stats[:learning_rates])
     @test learner_etas(cache.learner) == [2.0f-3]
@@ -103,7 +114,10 @@ end
         observation_space(env), action_space(env); hidden_dims = [8], critic_type = QCritic(),
     )
     alg = SAC(; start_steps = 4, batch_size = 4, learning_rate = LinearSchedule(1.0f-3, 0))
-    cache = init(RLProblem(env, model), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(1))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 32, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
     solve!(cache)
     @test issorted(cache.stats[:learning_rates]; rev = true)
     @test last(cache.stats[:learning_rates]) == 0
@@ -113,7 +127,10 @@ end
 @testset "adjust_learning_rate! and set_learning_rate" begin
     env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
     model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
-    cache = init(RLProblem(env, model), PPO(; n_steps = 8); max_steps = 16, verbosity = 0)
+    cache = init(
+        RLProblem(env, model), PPO(; n_steps = 8);
+        max_steps = 16, verbosity = 0, ad_type = ConstantAD(),
+    )
     learner = cache.learner
     copied = set_learning_rate(learner, 1.0f-2)
     @test learner_etas(copied) == [1.0f-2]

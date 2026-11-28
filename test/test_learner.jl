@@ -208,6 +208,76 @@ end
     @test reference.gradient_updates == 8
 end
 
+mutable struct RecordingLogger <: Drill.AbstractTrainingLogger
+    step::Int
+    scalar_calls::Int
+    metrics::Vector{Dict{String, Any}}
+end
+RecordingLogger() = RecordingLogger(0, 0, Dict{String, Any}[])
+Drill.set_step!(lg::RecordingLogger, step::Integer) = (lg.step = step; nothing)
+Drill.increment_step!(lg::RecordingLogger, delta::Integer) = (lg.step += delta; nothing)
+Drill.log_scalar!(lg::RecordingLogger, ::AbstractString, ::Real) = (lg.scalar_calls += 1; nothing)
+Drill.log_metrics!(lg::RecordingLogger, kv::AbstractDict{<:AbstractString, <:Any}) = (push!(lg.metrics, Dict{String, Any}(kv)); nothing)
+Drill.log_hparams!(::RecordingLogger, ::AbstractDict{<:AbstractString, <:Any}, ::AbstractVector{<:AbstractString}) = nothing
+Drill.flush!(::RecordingLogger) = nothing
+Drill.close!(::RecordingLogger) = nothing
+
+@testset "PPO clip_range and normalize helpers" begin
+    @test Drill.Algorithms.clip_range(Float32[0, 0, 1], Float32[1, -1, 1.1], 0.5f0) ≈ Float32[0.5, -0.5, 1.1]
+    @test Drill.Algorithms.normalize(Float32[3]) == Float32[0]
+    @test Drill.Algorithms.normalize(Float32[]) == Float32[]
+    v = Float32[3]
+    Drill.Algorithms.normalize!(v)
+    @test v == Float32[0]
+    @test Drill.Algorithms.normalize(Float32[1, 3]) ≈ Float32[-1, 1] / sqrt(2)
+end
+
+@testset "PPO explained variance with constant returns" begin
+    @test isnan(Drill.Algorithms._explained_variance(Float32[1, 2, 3], Float32[2, 2, 2]))
+    @test Drill.Algorithms._explained_variance(Float32[1, 2, 3], Float32[1, 2, 3]) == 1
+end
+
+@testset "PPO logs one metrics dict per rollout" begin
+    env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 2)
+    logger = RecordingLogger()
+    cache = init(RLProblem(env, model), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(42), logger)
+    solve!(cache)
+    @test length(logger.metrics) == 2
+    @test logger.scalar_calls == 0
+    for d in logger.metrics
+        @test issubset(
+            ["env/fps", "train/loss", "train/policy_loss", "train/value_loss", "train/entropy_loss", "train/approx_kl_div", "train/clip_fraction", "train/grad_norm", "train/explained_variance", "train/learning_rate"],
+            keys(d),
+        )
+    end
+end
+
+@testset "PPO KL early stop on the first minibatch" begin
+    env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    # A negative threshold rejects every minibatch, including the first.
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 4, target_kl = -1.0f0)
+    logger = RecordingLogger()
+    cache = init(RLProblem(env, model), alg; max_steps = 16, verbosity = 0, rng = Random.Xoshiro(42), logger)
+    initial = flat_arrays(Drill.parameters(cache))
+    solve!(cache)
+    @test cache.gradient_updates == 0
+    @test flat_arrays(Drill.parameters(cache)) == initial
+    @test haskey(cache.stats, :approx_kl_divs)
+    @test !haskey(cache.stats, :losses)
+    for key in (:approx_kl_divs, :learning_rates, :fps)
+        @test all(isfinite, cache.stats[key])
+    end
+    @test length(logger.metrics) == 1
+    d = only(logger.metrics)
+    @test !haskey(d, "train/loss")
+    for key in ("train/approx_kl_div", "train/learning_rate", "env/fps")
+        @test isfinite(d[key])
+    end
+end
+
 @testset "Learner save/load round trip" begin
     @testset "PPO" begin
         env, alg, cache = ppo_setup()
