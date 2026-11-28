@@ -333,3 +333,89 @@ end
     @test length(cache.buffer) == 32
     @test all(a -> all(x -> -1.0f0 <= x <= 1.0f0, a), cache.buffer.actions)
 end
+
+@testset "SAC actor gradients stay finite when tanh saturates" begin
+    env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    model = SACModel(observation_space(env), action_space(env); hidden_dims = [8])
+    alg = SAC(; start_steps = 4, batch_size = 4)
+    cache = init(RLProblem(env, model), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(3))
+    learner = cache.learner
+    output_layer = learner.actor_ps.actor_head.layer_1.layer_2
+    output_layer.weight .= 0.0f0
+    output_layer.bias .= 10.0f0
+
+    obs = reduce(hcat, [rand(Random.Xoshiro(i), observation_space(env)) for i in 1:4])
+    actor_data = (observations = obs, ent_coef = 0.1f0)
+    function actor_objective(actor_ps, actor_st, critic_ps, critic_st, data, seed)
+        loss, new_st, log_probs = Drill.sac_actor_loss(
+            alg, model, actor_ps, actor_st, critic_ps, critic_st, data;
+            rng = Random.Xoshiro(seed),
+        )
+        return loss, (new_st, log_probs)
+    end
+    for ad in (AutoZygote(), AutoEnzyme())
+        loss, (_, log_probs), grad = Drill.value_and_gradient(
+            ad, actor_objective, learner.actor_ps, learner.actor_st,
+            learner.critic_ps, learner.critic_st, actor_data, 7,
+        )
+        @test isfinite(loss)
+        @test all(isfinite, log_probs)
+        g = flat_params(grad.actor_head)
+        @test all(isfinite, g)
+        @test norm(g) > 0
+        @test norm(grad.actor_head.layer_1.layer_2.bias) > 0
+    end
+end
+
+@testset "SAC keyword constructor promotes the float type" begin
+    @test SAC() isa SAC{Float32}
+    alg = SAC(tau = 0.005)
+    @test alg isa SAC{Float64}
+    @test alg.gamma isa Float64
+    @test alg.learning_rate isa Float64
+    @test SAC(learning_rate = 1.0e-3) isa SAC{Float64}
+    @test Drill.make_optimizer(alg).epsilon isa Float64
+    @test Drill.make_optimizer(SAC()).epsilon isa Float32
+    @test Drill.make_optimizer(PPO(gamma = 0.99)).epsilon isa Float64
+end
+
+mutable struct RecordingLogger <: Drill.AbstractTrainingLogger
+    step::Int
+    records::Vector{Dict{String, Any}}
+end
+RecordingLogger() = RecordingLogger(0, Dict{String, Any}[])
+Drill.set_step!(lg::RecordingLogger, s::Integer) = (lg.step = s; nothing)
+Drill.increment_step!(lg::RecordingLogger, Δ::Integer) = (lg.step += Δ; nothing)
+Drill.log_scalar!(lg::RecordingLogger, k::AbstractString, v::Real) = (push!(lg.records, Dict{String, Any}(k => v)); nothing)
+function Drill.log_metrics!(lg::RecordingLogger, kv::AbstractDict{<:AbstractString, <:Any})
+    push!(lg.records, Dict{String, Any}(kv))
+    return nothing
+end
+Drill.log_hparams!(::RecordingLogger, hparams, metrics) = nothing
+Drill.flush!(::RecordingLogger) = nothing
+Drill.close!(::RecordingLogger) = nothing
+
+@testset "SAC training logs metrics to the logger" begin
+    env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    model = SACModel(observation_space(env), action_space(env); hidden_dims = [8, 8])
+    expected = [
+        "train/actor_loss", "train/critic_loss", "train/mean_q_values",
+        "train/entropy_coefficient", "train/grad_norm", "train/learning_rate",
+        "train/total_steps",
+    ]
+    for (ent_coef, logs_entropy_loss) in ((AutoEntropyCoefficient(), true), (FixedEntropyCoefficient(0.1f0), false))
+        logger = RecordingLogger()
+        alg = SAC(; start_steps = 4, batch_size = 4, ent_coef)
+        cache = init(RLProblem(env, model), alg; max_steps = 32, verbosity = 0, logger, rng = Random.Xoshiro(1))
+        solve!(cache)
+        logged = Dict{String, Any}()
+        foreach(r -> merge!(logged, r), logger.records)
+        for key in expected
+            @test haskey(logged, key)
+        end
+        @test haskey(logged, "train/entropy_loss") == logs_entropy_loss
+        @test logged["train/total_steps"] == cache.steps_taken
+        @test logged["train/actor_loss"] ≈ cache.stats[:actor_losses][end]
+        @test all(v -> !(v isa Real) || isfinite(v), values(logged))
+    end
+end

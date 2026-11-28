@@ -12,6 +12,7 @@ import ..DrillLogging: increment_step!, log_scalar!, log_stats
 const _Drill = parentmodule(@__MODULE__)
 const on_rollout_start = _Drill.on_rollout_start
 const on_rollout_end = _Drill.on_rollout_end
+const on_update_end = _Drill.on_update_end
 
 function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
     env = cache.prob.env
@@ -73,6 +74,11 @@ function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
     ps = parameters(cache)
     if ps isa NamedTuple && haskey(ps, :log_std)
         log_scalar!(cache.logger, "train/std", mean(exp.(Array(ps.log_std))))
+    end
+
+    if !_callbacks_continue(cache.callbacks, on_update_end, cache)
+        cache.retcode = ReturnCode.Terminated
+        return cache
     end
 
     update_training_progress!(

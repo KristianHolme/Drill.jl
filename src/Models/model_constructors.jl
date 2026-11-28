@@ -12,8 +12,7 @@ function ContinuousActorCriticModel(
 
     feature_extractor = get_feature_extractor(observation_space)
     latent_dim = size(observation_space) |> prod
-    #TODO: make this bias init work for different types
-    bias_init = zeros32
+    bias_init = (rng, dims...) -> zeros(T, dims...)
 
     hidden_init = OrthogonalInitializer{T}(sqrt(T(2)))
     actor_init = OrthogonalInitializer{T}(T(0.01))
@@ -57,12 +56,12 @@ function DiscreteActorCriticModel(
     )
     feature_extractor = get_feature_extractor(observation_space)
     latent_dim = size(observation_space) |> prod
-    #TODO: make this bias init work for different types
-    bias_init = zeros32
+    T = eltype(observation_space) <: AbstractFloat ? eltype(observation_space) : Float32
+    bias_init = (rng, dims...) -> zeros(T, dims...)
 
-    hidden_init = OrthogonalInitializer{Float32}(sqrt(Float32(2)))
-    actor_init = OrthogonalInitializer{Float32}(Float32(0.01))
-    value_init = OrthogonalInitializer{Float32}(Float32(1.0))
+    hidden_init = OrthogonalInitializer{T}(sqrt(T(2)))
+    actor_init = OrthogonalInitializer{T}(T(0.01))
+    value_init = OrthogonalInitializer{T}(T(1.0))
     actor_head = get_actor_head(
         latent_dim, action_space, hidden_dims, activation,
         bias_init, hidden_init, actor_init
