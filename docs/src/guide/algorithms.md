@@ -10,7 +10,7 @@ using Drill
 using Enzyme
 using ClassicControlEnvironments
 env = BroadcastedParallelEnv([CartPoleEnv() for _ in 1:4])
-obs_space = state_space(env)
+obs_space = observation_space(env)
 act_space = action_space(env)
 max_steps = 100_000
 
@@ -27,21 +27,22 @@ ppo = PPO(;
     learning_rate = 3f-4,
 )
 
-model = ActorCriticLayer(obs_space, act_space)
-agent = Agent(model, ppo)
-train!(agent, env, ppo, max_steps)
+model = ActorCriticModel(obs_space, act_space)
+cache = init(RLProblem(env, model), ppo; max_steps)
+solve!(cache)
 ```
 
 ## SAC (Soft Actor-Critic)
 
-Off-policy algorithm with entropy regularization and twin Q-networks.
+Off-policy algorithm with entropy regularization and twin Q-networks. SAC requires a
+continuous (`Box`) action space.
 
 ```julia
 using Drill
 using Enzyme
 using ClassicControlEnvironments
-env = BroadcastedParallelEnv([CartPoleEnv() for _ in 1:4])
-obs_space = state_space(env)
+env = BroadcastedParallelEnv([PendulumEnv() for _ in 1:4])
+obs_space = observation_space(env)
 act_space = action_space(env)
 max_steps = 100_000
 
@@ -56,9 +57,9 @@ sac = SAC(;
     ent_coef = AutoEntropyCoefficient(),
 )
 
-model = SACLayer(obs_space, act_space)
-agent = Agent(model, sac)
-train!(agent, env, sac, max_steps)
+model = SACModel(obs_space, act_space)
+cache = init(RLProblem(env, model), sac; max_steps)
+solve!(cache)
 ```
 
 ## Entropy Coefficient

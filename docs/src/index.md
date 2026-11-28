@@ -58,7 +58,7 @@ using ClassicControlEnvironments
 env = BroadcastedParallelEnv([CartPoleEnv() for _ in 1:4])
 
 # Actor-Critic network
-model = ActorCriticLayer(observation_space(env), action_space(env))
+model = ActorCriticModel(observation_space(env), action_space(env))
 
 # Train with PPO
 prob = RLProblem(env, model)
@@ -70,5 +70,5 @@ policy = extract_policy(cache)
 
 # Use policy for inference
 obs = observe(env)
-actions = policy(obs; deterministic=true)
+actions = policy(obs; deterministic = true)
 ```
