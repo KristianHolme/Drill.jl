@@ -12,6 +12,7 @@ import ..DrillLogging: increment_step!, log_metrics!, log_stats
 const _Drill = parentmodule(@__MODULE__)
 const on_rollout_start = _Drill.on_rollout_start
 const on_rollout_end = _Drill.on_rollout_end
+const on_update_end = _Drill.on_update_end
 
 function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
     env = cache.prob.env
@@ -93,6 +94,11 @@ function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
     end
     log_metrics!(cache.logger, log_dict)
     push!(showvalues, ("fps", fps), ("learning_rate", lr))
+
+    if !_callbacks_continue(cache.callbacks, on_update_end, cache)
+        cache.retcode = ReturnCode.Terminated
+        return cache
+    end
 
     update_training_progress!(cache, n_steps * n_envs; showvalues)
     return _mark_complete!(cache)

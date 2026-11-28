@@ -87,3 +87,10 @@ end
         DearDiary.close_database()
     end
 end
+
+@testset "log_metrics! accepts concretely typed Symbol dicts" begin
+    lg = NoTrainingLogger()
+    @test log_metrics!(lg, Dict(:loss => 0.5f0)) === nothing
+    @test log_metrics!(lg, Dict{Symbol, Any}(:loss => 0.5f0, :step => 1)) === nothing
+    @test Drill.DrillLogging._symbol_dict_to_string_dict(Dict(:loss => 0.5f0)) == Dict{String, Any}("loss" => 0.5f0)
+end

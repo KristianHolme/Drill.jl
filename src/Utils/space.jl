@@ -26,9 +26,11 @@ function onehotbatch_to_discrete(actions::AbstractMatrix, space::Discrete)
     return [space.start + idx[i][1] - 1 for i in eachindex(idx)]
 end
 
-function scale_to_space(action, action_space::Box{T}) where {T}
-    low = action_space.low
-    high = action_space.high
-    x = action
-    return x .* (high - low) ./ T(2) + (low + high) ./ T(2)
+"""
+    scale_to_space(action, action_space::Box)
+
+Map `action` from `[-1, 1]` affinely onto the bounds of `action_space`.
+"""
+function scale_to_space(action, action_space::Box)
+    return to_env(ScaleAdapter(), action, action_space)
 end

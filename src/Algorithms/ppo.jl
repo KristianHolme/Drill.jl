@@ -122,14 +122,6 @@ function PPO(;
     )
 end
 
-function make_optimizer(optimizer_type::Type{<:Optimisers.Adam}, alg::PPO)
-    return optimizer_type(eta = learning_rate(alg, 0), epsilon = 1.0f-5)
-end
-
-function make_optimizer(optimizer_type::Type{<:Optimisers.AbstractRule}, alg::PPO)
-    return optimizer_type(learning_rate(alg, 0))
-end
-
 """
     learning_rate(alg, progress)
 
@@ -252,23 +244,13 @@ function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) wher
 end
 
 
-# Helper function to process actions: ensure correct type and clipping for Box
-#TODO performance
-function process_action(action, action_space::Box{T}, ::PPO) where {T}
-    # First check if type conversion is needed
-    if eltype(action) != T
-        @warn "Action type mismatch: $(eltype(action)) != $T"
-        action = convert.(T, action)
-    end
-    # Then clip to bounds element-wise
-    action = clamp.(action, action_space.low, action_space.high)
-    return action
+# Convert a policy action to an environment action with the PPO action adapter
+function process_action(action, action_space::Box, alg::PPO)
+    return to_env(action_adapter(alg, action_space), action, action_space)
 end
 
-# Helper function to process actions: validate integer discrete actions
-function process_action(action::Integer, action_space::Discrete, ::PPO)
-    @assert action in action_space "Action $(action) is out of bounds for Discrete($(action_space.n), $(action_space.start))"
-    return action
+function process_action(action::Integer, action_space::Discrete, alg::PPO)
+    return to_env(action_adapter(alg, action_space), action, action_space)
 end
 
 function prepare_training_actions(actions::AbstractArray, action_space::Box)
