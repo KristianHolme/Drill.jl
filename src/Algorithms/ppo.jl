@@ -73,6 +73,30 @@ function target_kl(alg::PPO{<:Any, <:Any, <:Any, <:KLTarget})
     return alg.target_kl_strategy.value
 end
 
+"""
+    PPO(; kwargs...)
+
+Proximal Policy Optimization, an on-policy algorithm with a clipped surrogate objective.
+Each rollout collects `n_steps` steps per env, then runs `epochs` passes of minibatch
+updates of size `batch_size`.
+
+# Keyword Arguments
+- `gamma = 0.99f0`: discount factor
+- `gae_lambda = 0.95f0`: GAE lambda
+- `clip_range = 0.2f0`: clipping range of the policy ratio
+- `clip_range_vf = nothing`: clipping range of the value function, or `nothing` for no clipping
+- `ent_coef = 0.0f0`: entropy coefficient
+- `vf_coef = 0.5f0`: value loss coefficient
+- `max_grad_norm = 0.5f0`: maximum global gradient norm
+- `target_kl = nothing`: stop the epoch loop when the approximate KL divergence exceeds
+  `1.5 * target_kl`, or `nothing` to never stop early
+- `normalize_advantage = true`: normalize advantages per minibatch
+- `n_steps = 2048`: steps per env per rollout
+- `batch_size = 64`: minibatch size
+- `epochs = 10`: passes over the rollout per update
+- `learning_rate = 3f-4`: a number or an [`AbstractSchedule`](@ref) / function of training progress
+- `optimizer = Optimisers.Adam`: optimizer rule type
+"""
 function PPO(;
         gamma::Real = 0.99f0,
         gae_lambda::Real = 0.95f0,

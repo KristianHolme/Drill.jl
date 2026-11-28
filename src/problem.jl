@@ -1,3 +1,14 @@
+"""
+    RLProblem(env, model; u0 = nothing, adapter = nothing)
+
+A reinforcement learning problem: train `model` on the parallel environment `env`.
+Solve it with `init(prob, alg; max_steps)` and `solve!(cache)`, or `solve(prob, alg; max_steps)`.
+
+- `u0`: initial Lux parameters and states, as `(ps, st)` or `(; ps, st)`. With `nothing`,
+  they come from `Lux.setup`.
+- `adapter`: an [`AbstractActionAdapter`](@ref) between model and env actions. With
+  `nothing`, the algorithm picks one for the action space.
+"""
 struct RLProblem{E, M, U, A}
     env::E
     model::M

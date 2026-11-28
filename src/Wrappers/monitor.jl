@@ -17,7 +17,7 @@ end
 Wraps a parallel environment to track per-env episode returns and lengths. Finished
 episodes go into rolling buffers ([`EpisodeStats`](@ref)) for logging, and the last
 finished episode of each env is kept in `last_episode_returns` / `last_episode_lengths`
-for [`evaluate`](@ref).
+for [`evaluate`](@ref Drill.evaluate).
 
 Use when you want stable episode metrics under vectorized resets.
 """

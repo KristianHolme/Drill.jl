@@ -18,6 +18,12 @@ get_info
 number_of_envs
 allocate_observations
 observation_slot
+AbstractEnvWrapper
+is_wrapper
+unwrap
+unwrap_all
+batch
+check_env
 ```
 
 ## Spaces
@@ -26,6 +32,12 @@ observation_slot
 AbstractSpace
 Box
 Discrete
+```
+
+## Problem
+
+```@docs
+RLProblem
 ```
 
 ## Algorithms
@@ -68,13 +80,14 @@ to_env
 from_env
 ```
 
-## Layers
+## Models
 
 ```@docs
-ActorCriticLayer
-ContinuousActorCriticLayer
-DiscreteActorCriticLayer
-SACLayer
+AbstractActorCriticModel
+ActorCriticModel
+ContinuousActorCriticModel
+DiscreteActorCriticModel
+SACModel
 ```
 
 ## Buffers
@@ -102,12 +115,27 @@ is_training
 sync_normalization_stats!
 ```
 
+## Policies
+
+```@docs
+AbstractPolicy
+RandomPolicy
+ConstantPolicy
+predict_batch
+```
+
 ## Deployment
 
 ```@docs
 extract_policy
 NeuralPolicy
 NormWrapperPolicy
+```
+
+## Evaluation
+
+```@docs
+evaluate
 ```
 
 ## Logging

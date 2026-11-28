@@ -89,9 +89,9 @@ for config in configs
     tb_logger = TBLogger(run_dir; min_level = Logging.Info)
 
     # Create problem and train with logger
-    layer = ActorCriticLayer(observation_space(env), action_space(env))
+    model = ActorCriticModel(observation_space(env), action_space(env))
     cache = init(
-        RLProblem(env, layer), alg;
+        RLProblem(env, model), alg;
         max_steps = TOTAL_TIMESTEPS,
         logger = tb_logger,
         verbosity = (; meter = 1),
@@ -193,9 +193,9 @@ for config in configs
     )
 
     # Create problem and train with logger
-    layer = ActorCriticLayer(observation_space(env), action_space(env))
+    model = ActorCriticModel(observation_space(env), action_space(env))
     cache = init(
-        RLProblem(env, layer), alg;
+        RLProblem(env, model), alg;
         max_steps = TOTAL_TIMESTEPS,
         logger = wb_logger,
         verbosity = (; meter = 1),
@@ -289,9 +289,9 @@ for config in configs
     )
 
     # Create problem and train with the experiment ID as logger
-    layer = ActorCriticLayer(observation_space(env), action_space(env))
+    model = ActorCriticModel(observation_space(env), action_space(env))
     cache = init(
-        RLProblem(env, layer), alg;
+        RLProblem(env, model), alg;
         max_steps = TOTAL_TIMESTEPS,
         logger = experiment_id,
         verbosity = (; meter = 1),
@@ -411,12 +411,12 @@ mktempdir() do dir
             learning_rate = config.learning_rate,
             ent_coef = config.ent_coef,
         )
-        layer = ActorCriticLayer(observation_space(env), action_space(env))
+        model = ActorCriticModel(observation_space(env), action_space(env))
 
         task = get_task(manager, i, :local)
         progress_cb = create_drill_callback(task)
         solve(
-            RLProblem(env, layer), alg;
+            RLProblem(env, model), alg;
             max_steps = TOTAL_TIMESTEPS,
             verbosity = 0,
             rng = rng,
@@ -433,26 +433,26 @@ For how to open the Tachikoma dashboard or the `mpm` CLI on the database file, s
 
 ## Custom Logging
 
-You can log additional metrics using the logging interface. The logger is accessible via `agent.logger`.
+You can log additional metrics using the logging interface. The logger is accessible via `cache.logger` (the cache from `init`, also passed to callbacks).
 
 ### Available Functions
 
 ```julia
 # Log a single scalar value
-log_scalar!(agent.logger, "custom/my_metric", value)
+log_scalar!(cache.logger, "custom/my_metric", value)
 
 # Log multiple values at once
-log_metrics!(agent.logger, Dict(
+log_metrics!(cache.logger, Dict(
     "custom/metric1" => value1,
     "custom/metric2" => value2,
 ))
 
 # Log hyperparameters (typically done once at start)
-log_hparams!(agent.logger, hparams_dict, metric_names)
+log_hparams!(cache.logger, hparams_dict, metric_names)
 
 # Manually set or increment the step counter
-set_step!(agent.logger, step)
-increment_step!(agent.logger, delta)
+set_step!(cache.logger, step)
+increment_step!(cache.logger, delta)
 ```
 
 ### Example: Logging Custom Metrics in a Callback

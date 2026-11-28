@@ -12,6 +12,26 @@ struct SAC{T <: AbstractFloat, E <: AbstractEntropyCoefficient, LR} <: OffPolicy
     optimizer::Type{<:Optimisers.AbstractRule}
 end
 
+"""
+    SAC(; kwargs...)
+
+Soft Actor-Critic, an off-policy algorithm with entropy regularization and twin
+Q-networks. Requires a continuous (`Box`) action space; see [`SACModel`](@ref).
+
+# Keyword Arguments
+- `learning_rate = 3f-4`: a number or an [`AbstractSchedule`](@ref) / function of training progress
+- `buffer_capacity = 1_000_000`: replay buffer size
+- `start_steps = 100`: total steps of random actions collected before training starts
+- `batch_size = 256`: minibatch size
+- `tau = 0.005f0`: Polyak rate of the target network update
+- `gamma = 0.99f0`: discount factor
+- `train_freq = 1`: steps per env collected between updates
+- `gradient_steps = 1`: gradient steps per update; `-1` uses `train_freq * n_envs`
+- `ent_coef = AutoEntropyCoefficient()`: an `AutoEntropyCoefficient` (tuned) or
+  `FixedEntropyCoefficient(coef)`
+- `target_update_interval = 1`: gradient steps between target network updates
+- `optimizer = Optimisers.Adam`: optimizer rule type
+"""
 function SAC(;
         learning_rate = 3.0f-4,
         buffer_capacity::Int = 1_000_000,
@@ -84,6 +104,11 @@ function get_gradient_steps(alg::SAC, train_freq::Int = alg.train_freq, n_envs::
     return alg.gradient_steps
 end
 
+"""
+    SACModel(observation_space, action_space::Box; log_std_init = -3, hidden_dims = [512, 512], activation = relu, shared_features = false, critic_type = QCritic())
+
+A [`ContinuousActorCriticModel`](@ref) with Q-value critics and defaults suited to [`SAC`](@ref).
+"""
 function SACModel(
         observation_space::Union{Discrete, Box{T}},
         action_space::Box{T};
