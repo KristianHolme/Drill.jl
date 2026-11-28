@@ -1,7 +1,7 @@
 # High-level actor-critic layer methods
 
 function predict_actions(model::ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, <:Any, <:Any, <:Any, <:Any}, obs::AbstractArray, ps, st; deterministic::Bool = false, rng::AbstractRNG = default_rng())
-    actor_feats, critic_feats, st = extract_features(model, obs, ps, st)
+    actor_feats, st = actor_features(model, obs, ps, st)
     action_means, st = get_actions_from_features(model, actor_feats, ps, st)
     d = _distribution_type(model)
     if deterministic
@@ -13,7 +13,7 @@ function predict_actions(model::ContinuousActorCriticModel{<:Any, <:Any, <:Any, 
 end
 
 function predict_actions(model::DiscreteActorCriticModel, obs::AbstractArray, ps, st; deterministic::Bool = false, rng::AbstractRNG = default_rng())
-    actor_feats, critic_feats, st = extract_features(model, obs, ps, st)
+    actor_feats, st = actor_features(model, obs, ps, st)
     action_logits, st = get_actions_from_features(model, actor_feats, ps, st)
     probs = Lux.softmax(action_logits)
     d = BatchedCategorical()
@@ -65,19 +65,19 @@ function evaluate_actions(model::DiscreteActorCriticModel, obs::AbstractArray, a
 end
 
 function predict_values(model::AbstractActorCriticModel, obs::AbstractArray, ps, st)
-    actor_feats, critic_feats, st = extract_features(model, obs, ps, st)
+    critic_feats, st = critic_features(model, obs, ps, st)
     values, st = get_values_from_features(model, critic_feats, ps, st)
     return vec(values), st
 end
 
 function predict_values(model::ContinuousActorCriticModel{<:Any, <:Any, N, QCritic, <:Any, <:Any, <:Any, <:Any}, obs::AbstractArray, actions::AbstractArray, ps, st) where {N <: AbstractNoise}
-    actor_feats, critic_feats, st = extract_features(model, obs, ps, st)
+    critic_feats, st = critic_features(model, obs, ps, st)
     values, st = get_values_from_features(model, critic_feats, actions, ps, st)
     return values, st #dont return vec(values) as this is a matrix
 end
 
 function action_log_prob(model::ContinuousActorCriticModel, obs::AbstractArray, ps, st; rng::AbstractRNG = default_rng())
-    actor_feats, _, st = extract_features(model, obs, ps, st)
+    actor_feats, st = actor_features(model, obs, ps, st)
     return action_log_prob_from_features(model, actor_feats, ps, st; rng)
 end
 

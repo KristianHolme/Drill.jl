@@ -22,12 +22,28 @@ _obs_batch(obs::AbstractVector{<:AbstractArray}, space) = batch(obs, space)
 _obs_batch(obs::AbstractVector{<:Integer}, space) = batch(obs, space)
 _obs_batch(obs::AbstractArray, space) = obs
 
-function get_action_and_values(cache::RLCache, observations::AbstractArray)
-    model = cache.model
+# Actions batched with the env index last; models may also return one action per env.
+_actions_batch(actions::AbstractVector{<:AbstractArray}, space) = batch(actions, space)
+_actions_batch(actions::AbstractArray, space) = actions
+
+# Policy actions as stored in buffers, batched with the env index last: the raw actions
+# for `Box` spaces, a `(1, n)` matrix of env actions for `Discrete` spaces.
+_stored_actions_batch(::AbstractActionAdapter, actions_batched, space::Box) = _actions_batch(actions_batched, space)
+function _stored_actions_batch(adapter::AbstractActionAdapter, actions_batched, space::Discrete)
+    actions = _stored_action.(Ref(adapter), _action_slices(actions_batched), Ref(space))
+    return reshape(actions, 1, :)
+end
+
+# One action per env from a stored actions batch
+_unbatch_stored_actions(actions::AbstractArray, ::Box) = _action_slices(actions)
+_unbatch_stored_actions(actions::AbstractMatrix, ::Discrete) = vec(actions)
+
+# `(stored_actions_batch, values, logprobs)` for a batch of observations, all on the host
+function _rollout_actions_values(cache::RLCache, observations::AbstractArray)
     ps = parameters(cache)
     st = rollout_inference_state(states(cache))
     obs_batch = _obs_batch(observations, observation_space(cache.prob.env))
-    dev = current_device(ps)
+    dev = cache.device
     obs_batch = canonicalize_device_batch(dev, obs_batch |> dev)
     actions_batched, values, logprobs, st = execute_rollout_action_values(
         dev,
@@ -38,24 +54,27 @@ function get_action_and_values(cache::RLCache, observations::AbstractArray)
         cache.rng,
     )
     set_states!(cache, st)
-    action_space_ = action_space(cache.prob.env)
-    raw_actions = _action_slices(actions_batched)
-    actions = _stored_action.(Ref(cache.adapter), raw_actions, Ref(action_space_))
+    actions = _stored_actions_batch(cache.adapter, cpu_device()(actions_batched), action_space(cache.prob.env))
     return actions, _host_vector(values), _host_vector(logprobs)
 end
 
-function predict_actions(
+function get_action_and_values(cache::RLCache, observations::AbstractArray)
+    actions_batched, values, logprobs = _rollout_actions_values(cache, observations)
+    actions = _unbatch_stored_actions(actions_batched, action_space(cache.prob.env))
+    return actions, values, logprobs
+end
+
+# Raw policy actions for a batch of observations, batched on the host
+function _predict_actions_batch(
         cache::RLCache,
         observations::AbstractArray;
         deterministic::Bool = false,
         rng::AbstractRNG = cache.rng,
-        raw::Bool = false,
     )
-    model = cache.model
     ps = parameters(cache)
     st = rollout_inference_state(states(cache))
     obs_batch = _obs_batch(observations, observation_space(cache.prob.env))
-    dev = current_device(ps)
+    dev = cache.device
     obs_batch = canonicalize_device_batch(dev, obs_batch |> dev)
     actions_batched, st = execute_rollout_predict_actions(
         dev,
@@ -67,7 +86,17 @@ function predict_actions(
         rng,
     )
     set_states!(cache, st)
-    actions = _action_slices(actions_batched)
+    return cpu_device()(actions_batched)
+end
+
+function predict_actions(
+        cache::RLCache,
+        observations::AbstractArray;
+        deterministic::Bool = false,
+        rng::AbstractRNG = cache.rng,
+        raw::Bool = false,
+    )
+    actions = _action_slices(_predict_actions_batch(cache, observations; deterministic, rng))
     if raw
         return actions
     end
@@ -79,11 +108,10 @@ function predict_actions_raw(cache::RLCache, observations::AbstractArray)
 end
 
 function predict_values(cache::RLCache, observations::AbstractArray)
-    model = cache.model
     ps = parameters(cache)
     st = rollout_inference_state(states(cache))
     obs_batch = _obs_batch(observations, observation_space(cache.prob.env))
-    dev = current_device(ps)
+    dev = cache.device
     obs_batch = canonicalize_device_batch(dev, obs_batch |> dev)
     values, st = execute_rollout_predict_values(dev, cache, obs_batch, ps, st)
     set_states!(cache, st)

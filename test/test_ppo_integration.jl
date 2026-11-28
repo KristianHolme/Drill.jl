@@ -35,7 +35,11 @@ using .TestSetup
         logger = NoTrainingLogger(),
     )
 
-    baseline_stats = evaluate(extract_policy(cache), baseline_env; n_eval_episodes = 64, deterministic = true, warn = false)
+    policy = extract_policy(cache)
+    @test policy isa Drill.NeuralPolicy{<:Any, typeof(Drill.parameters(cache)), <:Any, typeof(act_space)}
+    @test cache.device isa typeof(Drill.cpu_device())
+
+    baseline_stats = evaluate(policy, baseline_env; n_eval_episodes = 64, deterministic = true, warn = false)
     baseline_mean_step = baseline_stats.mean_reward / baseline_stats.mean_length
     @test baseline_mean_step < 0.6f0
 

@@ -19,14 +19,16 @@ function to_env(::ScaleAdapter, action::AbstractArray, space::Box{T}) where {T}
     # The policy already squashes with tanh, so `a` lies in [-1, 1]; scale it to the box.
     low = space.low
     high = space.high
-    return a .* (high - low) ./ T(2) + (low + high) ./ T(2)
+    two = T(2)
+    return @. a * (high - low) / two + (low + high) / two
 end
 
 # Inverse of `to_env`: map an env action in [low, high] back to [-1, 1]
 function from_env(::ScaleAdapter, action::AbstractArray, space::Box{T}) where {T}
     low = space.low
     high = space.high
-    return T(2) .* (action .- (low .+ high) ./ T(2)) ./ (high .- low)
+    two = T(2)
+    return @. two * (action - (low + high) / two) / (high - low)
 end
 
 from_env(::ClampAdapter, action::AbstractArray, ::Box) = action

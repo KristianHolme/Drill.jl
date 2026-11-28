@@ -8,13 +8,16 @@ struct MultiAgentParallelEnv{E <: AbstractParallelEnv} <: AbstractParallelEnv
     envs::Vector{E}
     env_counts::Vector{Int}  # Number of sub-envs in each parallel env
     total_envs::Int          # Sum of all env_counts
+    chunk_ranges::Vector{UnitRange{Int}}  # Index range of each parallel env in the stacked results
 
     function MultiAgentParallelEnv(envs::Vector{E}) where {E <: AbstractParallelEnv}
         @assert !isempty(envs) "Must provide at least one parallel environment"
         @assert all(env -> isequal(observation_space(env), observation_space(envs[1])), envs) "All sub-environments must have the same observation space"
         @assert all(env -> isequal(action_space(env), action_space(envs[1])), envs) "All sub-environments must have the same action space"
         env_counts = [number_of_envs(env) for env in envs]
-        return new{E}(envs, env_counts, sum(env_counts))
+        stops = cumsum(env_counts)
+        chunk_ranges = UnitRange{Int}[(stop - count + 1):stop for (stop, count) in zip(stops, env_counts)]
+        return new{E}(envs, env_counts, sum(env_counts), chunk_ranges)
     end
 end
 
@@ -22,47 +25,51 @@ number_of_envs(env::MultiAgentParallelEnv) = env.total_envs
 observation_space(env::MultiAgentParallelEnv) = observation_space(env.envs[1])
 action_space(env::MultiAgentParallelEnv) = action_space(env.envs[1])
 
-# Index range of each sub-env's envs in the stacked results
-function _chunk_ranges(env::MultiAgentParallelEnv)
-    stops = cumsum(env.env_counts)
-    return [(stop - count + 1):stop for (stop, count) in zip(stops, env.env_counts)]
-end
-
-_stack_observations(parts) = cat(parts...; dims = ndims(first(parts)))
+_obs_chunk(obs::AbstractArray, range::UnitRange{Int}) = selectdim(obs, ndims(obs), range)
 
 function observe(env::MultiAgentParallelEnv)
-    return _stack_observations(observe.(env.envs))
+    obs = allocate_observations(observation_space(env), number_of_envs(env))
+    for (k, sub_env) in enumerate(env.envs)
+        _obs_chunk(obs, env.chunk_ranges[k]) .= observe(sub_env)
+    end
+    return obs
 end
 
 function reset!(env::MultiAgentParallelEnv; seed::Union{Nothing, Integer} = nothing)
-    ranges = _chunk_ranges(env)
-    parts = Vector{Any}(undef, length(env.envs))
+    ranges = env.chunk_ranges
+    obs = allocate_observations(observation_space(env), number_of_envs(env))
     @threads for k in eachindex(env.envs)
-        parts[k] = reset!(env.envs[k]; seed = _sub_seed(seed, first(ranges[k]) - 1))
+        _obs_chunk(obs, ranges[k]) .= reset!(env.envs[k]; seed = _sub_seed(seed, first(ranges[k]) - 1))
     end
-    return _stack_observations(parts)
+    return obs
 end
 
 function step!(env::MultiAgentParallelEnv, actions::AbstractVector)
     n = number_of_envs(env)
     @assert length(actions) == n "Number of actions ($(length(actions))) must match total number of environments ($n)"
-    ranges = _chunk_ranges(env)
-    results = Vector{Any}(undef, length(env.envs))
+    ranges = env.chunk_ranges
+    space = observation_space(env)
+    obs = allocate_observations(space, n)
+    final_obs = allocate_observations(space, n)
+    rewards = Vector{reward_type(space)}(undef, n)
+    terminateds = Vector{Bool}(undef, n)
+    truncateds = Vector{Bool}(undef, n)
+    infos = Vector{Any}(nothing, n)
+    has_infos = zeros(Bool, length(env.envs))
     @threads for k in eachindex(env.envs)
-        results[k] = step!(env.envs[k], view(actions, ranges[k]))
+        r = ranges[k]
+        sub_obs, sub_rewards, sub_terms, sub_truncs, sub_final, sub_infos = step!(env.envs[k], view(actions, r))
+        _obs_chunk(obs, r) .= sub_obs
+        _obs_chunk(final_obs, r) .= sub_final
+        rewards[r] .= sub_rewards
+        terminateds[r] .= sub_terms
+        truncateds[r] .= sub_truncs
+        if !isnothing(sub_infos)
+            copyto!(view(infos, r), sub_infos)
+            has_infos[k] = true
+        end
     end
-    obs = _stack_observations([r[1] for r in results])
-    rewards = reduce(vcat, [r[2] for r in results])
-    terminateds = reduce(vcat, [r[3] for r in results])
-    truncateds = reduce(vcat, [r[4] for r in results])
-    final_obs = _stack_observations([r[5] for r in results])
-    sub_infos = [r[6] for r in results]
-    infos = if all(isnothing, sub_infos)
-        nothing
-    else
-        reduce(vcat, [isnothing(i) ? fill(nothing, length(r)) : collect(Any, i) for (i, r) in zip(sub_infos, ranges)])
-    end
-    return obs, rewards, terminateds, truncateds, final_obs, infos
+    return obs, rewards, terminateds, truncateds, final_obs, any(has_infos) ? infos : nothing
 end
 
 # MultiAgentParallelEnv show methods

@@ -7,9 +7,13 @@ function _callbacks_continue(callbacks, hook, cache::RLCache)
     return true
 end
 
-# Copy of `obs` whose columns for finished envs hold `final_obs`: the observation that
-# followed each transition, before any auto-reset.
+# `obs` with the columns of finished envs replaced by `final_obs`: the observation that
+# followed each transition, before any auto-reset. Returns `obs` itself when no env
+# finished, else a copy.
 function _next_observations(obs::AbstractArray, final_obs::AbstractArray, terminateds, truncateds)
+    if !any(terminateds) && !any(truncateds)
+        return obs
+    end
     next_obs = copy(obs)
     for j in eachindex(terminateds, truncateds)
         if terminateds[j] || truncateds[j]
@@ -43,10 +47,10 @@ function collect_rollout!(
             fps = (t - 1) * buffer.n_envs / max(time() - t_start, eps(Float64))
             return fps, false
         end
-        actions, values, logprobs = get_action_and_values(cache, obs)
-        env_actions = _env_action.(Ref(cache), actions)
+        actions_batched, values, logprobs = _rollout_actions_values(cache, obs)
+        env_actions = _env_action.(Ref(cache), _unbatch_stored_actions(actions_batched, act_space))
         new_obs, rewards, terminateds, truncateds, final_obs, _ = step!(env, env_actions)
-        store_step!(buffer, t, obs, batch(actions, act_space), rewards, logprobs, values, terminateds, truncateds)
+        store_step!(buffer, t, obs, actions_batched, rewards, logprobs, values, terminateds, truncateds)
 
         # Bootstrap where an episode is cut short: truncation, or the end of the rollout.
         needs_bootstrap = t == n_steps ? .!terminateds : truncateds
@@ -100,14 +104,14 @@ function collect_rollout!(
         if use_random_actions
             # Sample in env space; store the policy-space equivalent for training.
             env_actions = rand(cache.rng, act_space, n_envs)
-            actions = from_env.(Ref(cache.adapter), env_actions, Ref(act_space))
+            actions_batched = batch(from_env.(Ref(cache.adapter), env_actions, Ref(act_space)), act_space)
         else
-            actions = predict_actions(cache, obs; raw = true)
-            env_actions = _env_action.(Ref(cache), actions)
+            actions_batched = _actions_batch(_predict_actions_batch(cache, obs), act_space)
+            env_actions = _env_action.(Ref(cache), _action_slices(actions_batched))
         end
         new_obs, rewards, terminateds, truncateds, final_obs, _ = step!(env, env_actions)
         next_obs = _next_observations(new_obs, final_obs, terminateds, truncateds)
-        add_transitions!(buffer, obs, batch(actions, act_space), rewards, terminateds, truncateds, next_obs)
+        add_transitions!(buffer, obs, actions_batched, rewards, terminateds, truncateds, next_obs)
         obs = new_obs
         !isnothing(progress_meter) && next!(progress_meter, step = n_envs)
     end

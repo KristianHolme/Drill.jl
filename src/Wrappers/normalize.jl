@@ -1,18 +1,19 @@
 # Running mean and standard deviation tracker for normalization
 """
-    RunningMeanStd{T}
+    RunningMeanStd{T, N}
 
 Tracks running mean and standard deviation using Welford's online algorithm.
-Similar to stable-baselines3's RunningMeanStd.
+Similar to stable-baselines3's RunningMeanStd. `N` is the number of dimensions of the
+tracked statistics; construct with `RunningMeanStd{T}(shape)` or `RunningMeanStd(T, shape)`.
 """
-mutable struct RunningMeanStd{T <: AbstractFloat}
-    mean::Array{T}
-    var::Array{T}
+mutable struct RunningMeanStd{T <: AbstractFloat, N}
+    mean::Array{T, N}
+    var::Array{T, N}
     count::Int
+end
 
-    function RunningMeanStd{T}(shape::Tuple{Vararg{Int}}) where {T <: AbstractFloat}
-        return new{T}(zeros(T, shape), ones(T, shape), 0)
-    end
+function RunningMeanStd{T}(shape::NTuple{N, Int}) where {T <: AbstractFloat, N}
+    return RunningMeanStd{T, N}(zeros(T, shape), ones(T, shape), 0)
 end
 
 RunningMeanStd(shape::Tuple{Vararg{Int}}) = RunningMeanStd{Float32}(shape)
@@ -37,16 +38,15 @@ function update_from_moments!(
         rms.count = batch_count
         return rms
     end
-    delta = bm .- rms.mean
     total_count = rms.count + batch_count
     # Weights in Float64: integer counts above 2^24 are not exact in Float32.
-    w_a = rms.count / total_count
-    w_b = batch_count / total_count
-    new_mean = rms.mean .+ T(w_b) .* delta
-    new_var = T(w_a) .* rms.var .+ T(w_b) .* bv .+ T(w_a * w_b) .* delta .^ 2
-
-    rms.mean .= new_mean
-    rms.var .= new_var
+    w_a = T(rms.count / total_count)
+    w_b = T(batch_count / total_count)
+    w_ab = T((rms.count / total_count) * (batch_count / total_count))
+    mean_ = rms.mean
+    # The variance update reads the old mean, so it runs first.
+    @. rms.var = w_a * rms.var + w_b * bv + w_ab * (bm - mean_)^2
+    @. mean_ = mean_ + w_b * (bm - mean_)
     rms.count = total_count
     return rms
 end
@@ -58,10 +58,10 @@ end
 
 Toggle training vs inference behavior with [`set_training`](@ref) / [`is_training`](@ref); sync stats across parallel copies with [`sync_normalization_stats!`](@ref) when needed.
 """
-struct NormalizeWrapperEnv{E <: AbstractParallelEnv, T <: AbstractFloat} <: AbstractParallelEnvWrapper{E}
+struct NormalizeWrapperEnv{E <: AbstractParallelEnv, T <: AbstractFloat, N, NB} <: AbstractParallelEnvWrapper{E}
     env::E
-    obs_rms::RunningMeanStd{T}
-    ret_rms::RunningMeanStd{T}
+    obs_rms::RunningMeanStd{T, N}
+    ret_rms::RunningMeanStd{T, 0}
     returns::Vector{T}
 
     # Configuration
@@ -73,8 +73,8 @@ struct NormalizeWrapperEnv{E <: AbstractParallelEnv, T <: AbstractFloat} <: Abst
     gamma::T
     epsilon::T
 
-    # Cache for original observations/rewards
-    old_obs::Array{T}
+    # Cache for original observations/rewards; `NB == N + 1` (env index last)
+    old_obs::Array{T, NB}
     old_rewards::Vector{T}
 end
 function NormalizeWrapperEnv{E, T}(
@@ -100,7 +100,8 @@ function NormalizeWrapperEnv{E, T}(
     old_obs = Array{T}(undef, size(obs_space)..., n_envs)
     old_rewards = Vector{T}(undef, n_envs)
 
-    return NormalizeWrapperEnv{E, T}(
+    N = length(size(obs_space))
+    return NormalizeWrapperEnv{E, T, N, N + 1}(
         env, obs_rms, ret_rms, returns, training, norm_obs, norm_reward,
         clip_obs, clip_reward, gamma, epsilon, old_obs, old_rewards
     )
@@ -179,9 +180,7 @@ end
 
 
 function normalize_obs!(obs, obs_rms::RunningMeanStd, epsilon::T, clip_obs::T) where {T <: AbstractFloat}
-    # Normalize using running statistics
-    @. obs = (obs .- obs_rms.mean) ./ sqrt.(obs_rms.var .+ epsilon)
-    clamp!(obs, -clip_obs, clip_obs)
+    @. obs = clamp((obs - obs_rms.mean) / sqrt(obs_rms.var + epsilon), -clip_obs, clip_obs)
     return nothing
 end
 
@@ -198,8 +197,8 @@ function normalize_rewards!(rewards, env::NormalizeWrapperEnv)
     end
 
     scale = _reward_scale(env)
-    @. rewards = rewards ./ scale
-    clamp!(rewards, -env.clip_reward, env.clip_reward)
+    clip = env.clip_reward
+    @. rewards = clamp(rewards / scale, -clip, clip)
     return nothing
 end
 

@@ -5,18 +5,20 @@ Maps observation and action spaces to a normalized `Box` in ``[-1, 1]`` (affine 
 
 Construct with `ScalingWrapperEnv(env)` or `ScalingWrapperEnv(env, orig_obs_box, orig_act_box)`.
 """
-struct ScalingWrapperEnv{E <: AbstractEnv, O <: AbstractSpace, A <: AbstractSpace} <: AbstractEnvWrapper{E}
+struct ScalingWrapperEnv{
+        E <: AbstractEnv, O <: Box, A <: Box, OA <: AbstractArray, AA <: AbstractArray,
+    } <: AbstractEnvWrapper{E}
     env::E
     observation_space::O
     action_space::A
     orig_observation_space::O
     orig_action_space::A
     # Pre-computed scaling factors for observations
-    obs_scale_factor::Array{eltype(O)}
-    obs_offset::Array{eltype(O)}
+    obs_scale_factor::OA
+    obs_offset::OA
     # Pre-computed scaling factors for actions
-    act_scale_factor::Array{eltype(A)}
-    act_offset::Array{eltype(A)}
+    act_scale_factor::AA
+    act_offset::AA
 end
 
 function ScalingWrapperEnv(env::E) where {E <: AbstractEnv}
@@ -39,14 +41,17 @@ function ScalingWrapperEnv(env::E, original_obs_space::Box, original_act_space::
     # Pre-compute scaling factors for observations: scale = 2 / (high - low), offset = low
     obs_range = original_obs_space.high .- original_obs_space.low
     obs_scale_factor = 2 ./ obs_range
-    obs_offset = original_obs_space.low
+    obs_offset = convert(typeof(obs_scale_factor), original_obs_space.low)
 
     # Pre-compute scaling factors for actions
     act_range = original_act_space.high .- original_act_space.low
     act_scale_factor = 2 ./ act_range
-    act_offset = original_act_space.low
+    act_offset = convert(typeof(act_scale_factor), original_act_space.low)
 
-    return ScalingWrapperEnv{E, Box, Box}(
+    return ScalingWrapperEnv{
+        E, typeof(scaled_obs_space), typeof(scaled_act_space),
+        typeof(obs_scale_factor), typeof(act_scale_factor),
+    }(
         env, scaled_obs_space, scaled_act_space, original_obs_space, original_act_space,
         obs_scale_factor, obs_offset, act_scale_factor, act_offset
     )
@@ -84,18 +89,18 @@ end
 end
 
 # Allocating versions for compatibility
-function scale_observation!(observation, env::ScalingWrapperEnv{E, Box, Box}) where {E}
+function scale_observation!(observation, env::ScalingWrapperEnv)
     scale!(observation, env.obs_scale_factor, env.obs_offset)
     return nothing
 end
 
-function unscale_observation!(observation, env::ScalingWrapperEnv{E, Box, Box}) where {E}
+function unscale_observation!(observation, env::ScalingWrapperEnv)
     unscale!(observation, env.obs_scale_factor, env.obs_offset)
     return nothing
 end
 
 
-function observe(env::ScalingWrapperEnv{E, Box, Box}) where {E}
+function observe(env::ScalingWrapperEnv)
     # Copy: the inner env may return an array it still owns.
     orig_obs = copy(observe(env.env))
     # Scale observation from original space to [-1, 1] using pre-computed factors
@@ -104,20 +109,19 @@ function observe(env::ScalingWrapperEnv{E, Box, Box}) where {E}
 end
 
 
-function scale_action!(action, env::ScalingWrapperEnv{E, Box, Box}) where {E}
+function scale_action!(action, env::ScalingWrapperEnv)
     scale!(action, env.act_scale_factor, env.act_offset)
     return nothing
 end
 
-function unscale_action!(action, env::ScalingWrapperEnv{E, Box, Box}) where {E}
+function unscale_action!(action, env::ScalingWrapperEnv)
     unscale!(action, env.act_scale_factor, env.act_offset)
     return nothing
 end
 
-function act!(env::ScalingWrapperEnv{E, Box, Box}, action) where {E}
-    # Copy: the caller keeps its action unchanged.
-    env_action = copy(action)
-    unscale_action!(env_action, env)
+function act!(env::ScalingWrapperEnv, action)
+    # New array: the caller keeps its action unchanged.
+    env_action = @. (action + 1) / env.act_scale_factor + env.act_offset
     return act!(env.env, env_action)
 end
 

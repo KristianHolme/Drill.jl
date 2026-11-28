@@ -1,4 +1,4 @@
-mutable struct RLCache{P, A, M, AD, LS, B, L, R, C, ST, TO, PM}
+mutable struct RLCache{P, A, M, AD, LS, B, L, R, C, ST, TO, PM, D}
     prob::P
     alg::A
     model::M
@@ -19,6 +19,7 @@ mutable struct RLCache{P, A, M, AD, LS, B, L, R, C, ST, TO, PM}
     timer::TO
     inference_cache::Any
     workspace::Dict{Symbol, Any}
+    device::D  # Device of the learner's parameters
 end
 
 function parameters(cache::RLCache)

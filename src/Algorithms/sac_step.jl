@@ -6,7 +6,7 @@ import DrillInterface: action_space, number_of_envs
 
 import ..Solve: RLCache, collect_rollout!, add_steps!, add_gradient_update!,
     _record_stat!, _mark_complete!, _callbacks_continue, update_training_progress!,
-    latest_stat, current_device, gradient_backend, host_metrics, run_update
+    latest_stat, gradient_backend, host_metrics, run_update
 import ..DrillLogging: increment_step!, log_metrics!, log_scalar!, log_stats, set_step!
 import ..Buffers: get_data_loader
 const _Drill = parentmodule(@__MODULE__)
@@ -82,8 +82,8 @@ function train_step!(cache::RLCache{<:Any, <:SAC}, alg::SAC)
 end
 
 function _sac_updates!(cache::RLCache, alg::SAC, n_updates::Int, lr)
-    data_loader = get_data_loader(cache.buffer, alg.batch_size, n_updates, true, false, cache.rng)
-    dev = current_device(parameters(cache))
+    data_loader = get_data_loader(cache.buffer, alg.batch_size, n_updates, false, false, cache.rng)
+    dev = cache.device
     ad = gradient_backend(dev, cache.ad_type)
     target_entropy = get_target_entropy(alg.ent_coef, action_space(cache.buffer))
     learner = cache.learner
