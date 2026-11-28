@@ -26,10 +26,10 @@ Drill.jl is an experimental deep reinforcement learning package, aiming to be fa
 
 ## Core Components
 
-The Drill.jl package is built around the following core components: **Environments**, **Layers**, **Algorithms**, and **Agents**.
+The Drill.jl package is built around the following core components: **Environments**, **Models**, **Algorithms**, and **Problems**.
 The environment is the system we are interested in controlling, implementing the [DrillInterface.jl](https://github.com/KristianHolme/Drill.jl/tree/main/DrillInterface) interface.
-The layer is a Lux Layer and contains the neural network(s) defining and required for training, the policy.
-The algorithm specifies the training procedure and loss function(s), and the agent manages training of the layer parameters according to the algorithm.
+The model is a Lux layer and contains the neural network(s) defining and required for training, the policy.
+The algorithm specifies the training procedure and loss function(s). An `RLProblem` pairs an environment with a model, and the [CommonSolve.jl](https://github.com/SciML/CommonSolve.jl) interface (`init`, `solve!`, `solve`) trains the model parameters according to the algorithm.
 
 ## Installation
 
@@ -75,8 +75,8 @@ using Random
 ## Environment
 parallel_env = BroadcastedParallelEnv([CartPoleEnv() for _ in 1:4])
 
-## Actor-Critic Layer
-model = ActorCriticLayer(
+## Actor-Critic Model
+model = ActorCriticModel(
     observation_space(parallel_env),
     action_space(parallel_env)
 )
@@ -105,7 +105,7 @@ cache = init(
 solve!(cache)
 
 ## Evaluate the trained agent
-eval_env = CartPoleEnv(max_steps=500)
+eval_env = MonitorWrapperEnv(BroadcastedParallelEnv([CartPoleEnv(max_steps=500) for _ in 1:4]))
 eval_stats = evaluate(extract_policy(cache), eval_env; n_eval_episodes=10, deterministic=true)
 
 println("Average episodic return: $(eval_stats.mean_reward)")
@@ -137,7 +137,7 @@ DrillInterface.observation_space(env::MyEnv) = # Return observation space
 
 ```julia
 # Normalize observations and rewards
-env = NormalizeWrapperEnv(env, normalize_obs=true, normalize_reward=true)
+env = NormalizeWrapperEnv(env, norm_obs=true, norm_reward=true)
 
 # Monitor episode statistics
 env = MonitorWrapperEnv(env)
@@ -152,10 +152,10 @@ Different backends for automatic differentiation are supported through the `ad_t
 
 Each algorithm's update is a pure function (`ppo_update`, `sac_update`) over an immutable learner state. With parameters on `reactant_device()` (pass `device = reactant_device()` to `init`), [Reactant.jl](https://github.com/EnzymeAD/Reactant.jl) compiles the whole update, gradient and optimizer step included, once per batch shape; PPO and SAC are both supported. Rollout inference is compiled as well. Compilation takes tens of seconds, so Reactant pays off when the learner dominates the run time: fast environments, large networks, or many gradient steps per environment step.
 
-### Custom Layer Architectures
+### Custom Model Architectures
 
 ```julia
-model = ActorCriticLayer(
+model = ActorCriticModel(
     obs_space,
     act_space,
     hidden_dims=[128, 128, 64],  # Larger network

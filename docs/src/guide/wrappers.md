@@ -6,8 +6,8 @@ Normalizes observations and rewards using running statistics.
 
 ```julia
 env = NormalizeWrapperEnv(env;
-    normalize_obs = true,
-    normalize_reward = true,
+    norm_obs = true,
+    norm_reward = true,
     clip_obs = 10.0f0,
     clip_reward = 10.0f0,
 )
@@ -16,8 +16,8 @@ env = NormalizeWrapperEnv(env;
 save_normalization_stats(env, "norm_stats.jld2")
 load_normalization_stats!(env, "norm_stats.jld2")
 
-# Toggle training mode (stops updating stats)
-set_training(env, false)
+# Toggle training mode (stops updating stats); returns a new env
+env = set_training(env, false)
 ```
 
 ## ScalingWrapperEnv

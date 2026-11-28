@@ -1,7 +1,7 @@
 name = "DrillInterface"
 uuid = "d92b6104-cdd8-4875-a041-bad43500bca7"
 authors = ["Kristian Holme <holme.kristian@gmail.com>"]
-version = "0.2.0"
+version = "0.2.1"
 
 [deps]
 CommonSolve = "38540f10-b2f7-11e9-35d8-d573e4eb0ff2"

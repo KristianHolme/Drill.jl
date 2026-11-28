@@ -40,6 +40,11 @@ function invalidate_cache!(cache::RLCache)
     return cache
 end
 
+"""
+    steps_taken(cache::RLCache) -> Int
+
+Total environment steps (summed over all envs) taken so far.
+"""
 function steps_taken(cache::RLCache)
     return cache.steps_taken
 end
