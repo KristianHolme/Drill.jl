@@ -3,7 +3,6 @@ using Drill
 using DrillInterface
 using Random
 using SciMLBase: ReturnCode
-using Enzyme
 include("setup.jl")
 using .TestSetup
 
@@ -72,6 +71,7 @@ end
             max_steps = 16,
             verbosity = (; meter = 2, color, output = IOContext(buf, :color => true), dt = 1.0e-9),
             rng = Random.Xoshiro(1),
+            ad_type = ConstantAD(),
         )
         solve!(cache)
         return String(take!(buf))
@@ -95,6 +95,7 @@ end
             PPO(; n_steps = 8, batch_size = 8, epochs = 1);
             max_steps = 8,
             verbosity = 0,
+            ad_type = ConstantAD(),
         )
         @test_throws ArgumentError print_training_table(cache)
     else
@@ -114,6 +115,7 @@ end
         max_steps = 8,
         verbosity = (; meter = 0, timer = 0),
         rng = Random.Xoshiro(1),
+        ad_type = ConstantAD(),
     )
     @test cache0.verbosity.timer == 0
     @test nameof(typeof(cache0.timer)) === :NoTimerOutput
@@ -124,6 +126,7 @@ end
         max_steps = 8,
         verbosity = (; meter = 0, timer = 1),
         rng = Random.Xoshiro(1),
+        ad_type = ConstantAD(),
     )
     @test cache1.verbosity.timer == 1
     @test nameof(typeof(cache1.timer)) === :TimerOutput
@@ -134,6 +137,7 @@ end
         max_steps = 8,
         verbosity = (; meter = 0, timer = 2),
         rng = Random.Xoshiro(1),
+        ad_type = ConstantAD(),
     )
     @test cache2.verbosity.timer == 2
     @test nameof(typeof(cache2.timer)) === :TimerOutput
@@ -159,6 +163,7 @@ end
         max_steps,
         verbosity = (; meter = 2, table = false, timer = 0),
         rng = Random.Xoshiro(42),
+        ad_type = ConstantAD(),
     )
     @test cache.verbosity.meter == 2
     @test cache.verbosity.table == false
@@ -201,6 +206,7 @@ end
         max_steps,
         verbosity = (; meter = 0, table = true, timer = 0),
         rng = Random.Xoshiro(7),
+        ad_type = ConstantAD(),
     )
     redirect_stdout(devnull) do
         redirect_stderr(devnull) do
