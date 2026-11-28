@@ -39,8 +39,8 @@ end
 
 # A learner with the structure and types of `fresh` (built for a compiled backend on
 # `dev`) and the arrays of `saved` (a host copy): parameters, target parameters and
-# optimizer moments. Numbers in optimizer states that the backend stores as device
-# numbers (such as Adam's bias-correction powers) keep their fresh values.
+# optimizer moments. Saved numbers (such as Adam's bias-correction powers) are converted
+# to the fresh number type, which the backend may store as a device number.
 function _copy_saved_arrays(dev, fresh, saved)
     is_node = x -> x isa AbstractArray || x isa Optimisers.Leaf
     return fmap(fresh, saved; exclude = x -> is_node(x) || Functors.isleaf(x)) do f, s
@@ -48,8 +48,8 @@ function _copy_saved_arrays(dev, fresh, saved)
             return Optimisers.Leaf(f.rule, _copy_saved_arrays(dev, f.state, s.state), f.frozen)
         elseif f isa AbstractArray && s isa AbstractArray
             return dev(s)
-        elseif f isa Number && s isa typeof(f)
-            return s
+        elseif f isa Number && s isa Number
+            return s isa typeof(f) ? s : convert(typeof(f), s)
         end
         return f
     end

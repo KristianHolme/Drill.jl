@@ -11,7 +11,7 @@ using Random: AbstractRNG, default_rng
 using Reexport: @reexport
 using Statistics: mean, std
 
-import DrillInterface: AbstractParallelEnv, AbstractParallelEnvWrapper, AbstractPolicy,
+import DrillInterface: AbstractParallelEnv, AbstractParallelEnvWrapper, AbstractPolicy, ConstantPolicy, Discrete, RandomPolicy,
     action_space, batch, number_of_envs, observation_space, reset!, step!, unwrap
 import MLDataDevices: AbstractDevice, cpu_device
 

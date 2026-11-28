@@ -413,3 +413,115 @@ end
     @test monitor.current_episode_lengths == [0, 0]
     @test length(monitor.episode_stats.episode_lengths) == 5
 end
+
+# Episode of `len` steps with reward `total` on the last step
+mutable struct FixedEpisodeEnv <: AbstractEnv
+    len::Int
+    total::Float32
+    steps::Int
+end
+FixedEpisodeEnv(len::Int, total::Real) = FixedEpisodeEnv(len, Float32(total), 0)
+
+DrillInterface.observation_space(::FixedEpisodeEnv) = Box(0.0f0, 100.0f0, (1,))
+DrillInterface.action_space(::FixedEpisodeEnv) = Box(-1.0f0, 1.0f0, (1,))
+DrillInterface.observe(env::FixedEpisodeEnv) = Float32[env.steps]
+DrillInterface.terminated(env::FixedEpisodeEnv) = env.steps >= env.len
+DrillInterface.truncated(::FixedEpisodeEnv) = false
+function DrillInterface.act!(env::FixedEpisodeEnv, action)
+    env.steps += 1
+    return env.steps >= env.len ? env.total : 0.0f0
+end
+function DrillInterface.reset!(env::FixedEpisodeEnv; seed = nothing)
+    env.steps = 0
+    return nothing
+end
+
+@testset "evaluate collects an equal quota of episodes from each env" begin
+    penv = BroadcastedParallelEnv([FixedEpisodeEnv(1, 1), FixedEpisodeEnv(10, 100)])
+    policy = ConstantPolicy(Float32[0.0])
+    rewards, lengths = evaluate(policy, penv; n_eval_episodes = 4, return_stats = false, warn = false)
+    @test sort(rewards) == Float32[1, 1, 100, 100]
+    @test sort(lengths) == [1, 1, 10, 10]
+    stats = evaluate(policy, penv; n_eval_episodes = 4, warn = false)
+    @test stats.mean_reward ≈ 50.5f0
+    @test stats.mean_length ≈ 5.5
+
+    # Odd counts: the first envs take the remainder
+    rewards, _ = evaluate(policy, penv; n_eval_episodes = 3, return_stats = false, warn = false)
+    @test sort(rewards) == Float32[1, 1, 100]
+
+    monitored = MonitorWrapperEnv(BroadcastedParallelEnv([FixedEpisodeEnv(1, 1), FixedEpisodeEnv(10, 100)]))
+    stats = evaluate(policy, monitored; n_eval_episodes = 4)
+    @test stats.mean_reward ≈ 50.5f0
+
+    @test_throws ErrorException evaluate(policy, penv; n_eval_episodes = 2, deterministic = false, warn = false)
+end
+
+@testset "evaluate with RandomPolicy and a single episode" begin
+    penv = BroadcastedParallelEnv([FixedEpisodeEnv(3, 2) for _ in 1:2])
+    stats = evaluate(RandomPolicy(penv), penv; n_eval_episodes = 4, warn = false, rng = Random.Xoshiro(1))
+    @test stats.mean_reward ≈ 2.0f0
+    @test stats.mean_length ≈ 3.0
+
+    stats = evaluate(RandomPolicy(penv), penv; n_eval_episodes = 1, warn = false)
+    @test stats.mean_reward ≈ 2.0f0
+    @test stats.std_reward === 0.0f0
+    @test stats.std_length === 0.0
+    @test !isnan(stats.std_reward)
+end
+
+@testset "check_compatible rejects Discrete spaces of different size" begin
+    @test !Drill._spaces_compatible(Discrete(4), Discrete(10))
+    @test Drill._spaces_compatible(Discrete(4), Discrete(4))
+    env = BroadcastedParallelEnv([RandomDiscreteEnv(Box(-1.0f0, 1.0f0, (2,)), Discrete(4)) for _ in 1:2])
+    model = DiscreteActorCriticModel(Box(-1.0f0, 1.0f0, (2,)), Discrete(10))
+    @test_throws ArgumentError check_compatible(RLProblem(env, model), PPO())
+    good_model = DiscreteActorCriticModel(Box(-1.0f0, 1.0f0, (2,)), Discrete(4))
+    @test check_compatible(RLProblem(env, good_model), PPO())
+end
+
+@testset "collect_trajectory with ScalingWrapperEnv" begin
+    inner = BufferObsEnv()
+    state_before = copy(inner.state)
+    env = ScalingWrapperEnv(inner)
+    predict = (obs; deterministic, rng) -> [Float32[0.5, 0.5]]
+    observations, actions, rewards = @test_logs (:warn, "Max steps reached") collect_trajectory(
+        predict, Random.Xoshiro(0), env; max_steps = 2
+    )
+    @test inner.state == state_before
+    @test inner.last_action == Float32[1.0, 1.0]
+    @test all(a -> a == Float32[1.0, 1.0], actions)
+    @test length(observations) == 3
+    @test all(o -> o ≈ state_before, observations)
+    @test all(o -> o !== inner.state, observations)
+
+    # Without scaling, recorded observations are copies of env-owned memory
+    plain = BufferObsEnv()
+    observations, _, _ = @test_logs (:warn, "Max steps reached") collect_trajectory(
+        predict, Random.Xoshiro(0), plain; max_steps = 1
+    )
+    @test all(o -> o !== plain.state, observations)
+end
+
+struct RecordingLogger <: Drill.AbstractTrainingLogger
+    scalars::Vector{Pair{String, Float64}}
+end
+Drill.log_scalar!(lg::RecordingLogger, key::AbstractString, value::Real) = push!(lg.scalars, String(key) => Float64(value))
+
+struct StatsParallelEnv{E <: AbstractParallelEnv} <: AbstractParallelEnvWrapper{E}
+    env::E
+end
+DrillInterface.unwrap(env::StatsParallelEnv) = env.env
+DrillInterface.observation_space(env::StatsParallelEnv) = observation_space(env.env)
+DrillInterface.number_of_envs(env::StatsParallelEnv) = number_of_envs(env.env)
+function Drill.log_stats(::StatsParallelEnv, logger::Drill.AbstractTrainingLogger)
+    Drill.log_scalar!(logger, "inner/stat", 1.0)
+    return nothing
+end
+
+@testset "MonitorWrapperEnv forwards log_stats to the env it wraps" begin
+    env = MonitorWrapperEnv(StatsParallelEnv(BroadcastedParallelEnv([CounterEnv(2)])))
+    logger = RecordingLogger(Pair{String, Float64}[])
+    Drill.log_stats(env, logger)
+    @test ("inner/stat" => 1.0) in logger.scalars
+end
