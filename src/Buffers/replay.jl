@@ -25,7 +25,7 @@ observation_space(buffer::ReplayBuffer) = buffer.observation_space
 action_space(buffer::ReplayBuffer) = buffer.action_space
 
 Base.length(buffer::ReplayBuffer) = buffer.count
-Base.size(buffer::ReplayBuffer) = length(buffer)
+Base.size(buffer::ReplayBuffer) = (length(buffer),)
 capacity(buffer::ReplayBuffer) = length(buffer.rewards)
 isfull(buffer::ReplayBuffer) = buffer.count == capacity(buffer)
 Base.isempty(buffer::ReplayBuffer) = buffer.count == 0

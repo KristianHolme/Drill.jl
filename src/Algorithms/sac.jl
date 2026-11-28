@@ -198,12 +198,6 @@ function sac_critic_loss(
     return critic_loss, critic_st, stats
 end
 
-function process_action(action, action_space::Box{T}, ::SAC) where {T}
-    if eltype(action) != T
-        @warn "Action type mismatch: $(eltype(action)) != $T"
-        action = convert.(T, action)
-    end
-    low = action_space.low
-    high = action_space.high
-    return action .* (high - low) ./ T(2) + (low + high) ./ T(2)
+function process_action(action, action_space::Box, alg::SAC)
+    return to_env(action_adapter(alg, action_space), action, action_space)
 end

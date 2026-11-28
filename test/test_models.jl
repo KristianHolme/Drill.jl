@@ -273,6 +273,14 @@ end
     @test size(actions) == (1, 10)
 end
 
+@testset "StateIndependentNoise naming" begin
+    layer = ContinuousActorCriticModel(Box(-1.0f0, 1.0f0, (2,)), Box(-1.0f0, 1.0f0, (1,)))
+    @test layer isa ContinuousActorCriticModel{<:Any, <:Any, StateIndependentNoise}
+    @test StateIndependentNoise <: AbstractNoise
+    @test Base.isdeprecated(Drill.Models, :StateIndependantNoise)
+    @test getproperty(Drill.Models, :StateIndependantNoise) === StateIndependentNoise
+end
+
 @testset "get_mlp without hidden layers has output_dim outputs" begin
     init = OrthogonalInitializer{Float32}(1.0f0)
     bias_init = (rng, dims...) -> zeros(Float32, dims...)
