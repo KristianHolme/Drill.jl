@@ -168,3 +168,30 @@ end
         true
     end
 end
+
+@testset "BatchedSquashedDiagGaussian sample_and_logpdf" begin
+    d = BatchedSquashedDiagGaussian()
+    mean = randn(Random.Xoshiro(1), Float32, 3, 6) .* 0.5f0
+    log_std = fill(-1.0f0, 3, 1)
+    actions, log_probs = sample_and_logpdf(Random.Xoshiro(2), d, mean, log_std)
+    @test size(actions) == size(mean)
+    @test vec(log_probs) ≈ vec(Drill.DrillDistributions.logpdf(d, actions, mean, log_std)) rtol = 1.0f-3
+    @test actions == rand(Random.Xoshiro(2), d, mean, log_std)
+    @test eltype(log_probs) == Float32
+
+    # Saturated tanh: exact log-density from the pre-tanh sample stays finite.
+    sat_mean = fill(10.0f0, 3, 6)
+    sat_actions, sat_log_probs = sample_and_logpdf(Random.Xoshiro(3), d, sat_mean, log_std)
+    @test all(==(1.0f0), sat_actions)
+    @test all(isfinite, sat_log_probs)
+
+    # log_std is clamped to [-20, 2].
+    big_std = fill(5.0f0, 3, 1)
+    clamped_std = fill(2.0f0, 3, 1)
+    _, lp_big = sample_and_logpdf(Random.Xoshiro(4), d, mean, big_std)
+    _, lp_clamped = sample_and_logpdf(Random.Xoshiro(4), d, mean, clamped_std)
+    @test lp_big ≈ lp_clamped
+    x = rand(Random.Xoshiro(5), d, mean, clamped_std)
+    @test Drill.DrillDistributions.logpdf(d, x, mean, big_std) ≈ Drill.DrillDistributions.logpdf(d, x, mean, clamped_std)
+    @test Drill.DrillDistributions.entropy(d, mean, big_std) ≈ Drill.DrillDistributions.entropy(d, mean, clamped_std)
+end

@@ -122,14 +122,6 @@ function PPO(;
     )
 end
 
-function make_optimizer(optimizer_type::Type{<:Optimisers.Adam}, alg::PPO)
-    return optimizer_type(eta = learning_rate(alg, 0), epsilon = 1.0f-5)
-end
-
-function make_optimizer(optimizer_type::Type{<:Optimisers.AbstractRule}, alg::PPO)
-    return optimizer_type(learning_rate(alg, 0))
-end
-
 """
     learning_rate(alg, progress)
 

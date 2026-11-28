@@ -7,7 +7,7 @@ import DrillInterface: action_space, number_of_envs
 import ..Solve: RLCache, collect_rollout!, add_steps!, add_gradient_update!,
     _record_stat!, _mark_complete!, _callbacks_continue, update_training_progress!,
     latest_stat, current_device, gradient_backend, host_metrics, run_update
-import ..DrillLogging: increment_step!, log_scalar!, log_stats, set_step!
+import ..DrillLogging: increment_step!, log_metrics!, log_scalar!, log_stats, set_step!
 import ..Buffers: get_data_loader
 const _Drill = parentmodule(@__MODULE__)
 const on_rollout_start = _Drill.on_rollout_start
@@ -52,11 +52,14 @@ function train_step!(cache::RLCache{<:Any, <:SAC}, alg::SAC)
 
     n_updates = get_gradient_steps(alg, alg.train_freq, n_envs)
     lr = update_learning_rate!(cache, alg)
+    train_metrics = Dict{String, Any}()
     if length(cache.buffer) > 0 && n_updates > 0
-        @timeit cache.timer "update" _sac_updates!(cache, alg, n_updates, lr)
+        n_done = @timeit cache.timer "update" _sac_updates!(cache, alg, n_updates, lr)
+        _sac_train_metrics!(train_metrics, cache, alg, n_done, lr)
     end
     set_step!(cache.logger, cache.steps_taken)
-    log_scalar!(cache.logger, "train/total_steps", cache.steps_taken)
+    train_metrics["train/total_steps"] = cache.steps_taken
+    log_metrics!(cache.logger, train_metrics)
 
     if !_callbacks_continue(cache.callbacks, on_update_end, cache)
         cache.retcode = ReturnCode.Terminated
@@ -84,6 +87,7 @@ function _sac_updates!(cache::RLCache, alg::SAC, n_updates::Int, lr)
     ad = gradient_backend(dev, cache.ad_type)
     target_entropy = get_target_entropy(alg.ent_coef, action_space(cache.buffer))
     learner = cache.learner
+    n_done = 0
     for batch in dev(data_loader)
         update_target = Val((cache.gradient_updates + 1) % alg.target_update_interval == 0)
         learner, metrics = run_update(dev, cache, sac_update, alg, cache.model, learner, batch, ad, target_entropy, update_target)
@@ -99,7 +103,30 @@ function _sac_updates!(cache::RLCache, alg::SAC, n_updates::Int, lr)
         _record_stat!(cache, :entropy_coefficients, metrics.entropy_coefficient)
         _record_stat!(cache, :learning_rates, lr)
         _record_stat!(cache, :grad_norms, metrics.grad_norm)
+        n_done += 1
     end
     cache.learner = learner
-    return nothing
+    return n_done
+end
+
+const _sac_logged_stats = (
+    "train/actor_loss" => :actor_losses,
+    "train/critic_loss" => :critic_losses,
+    "train/mean_q_values" => :q_values,
+    "train/entropy_coefficient" => :entropy_coefficients,
+    "train/grad_norm" => :grad_norms,
+)
+
+# Means over the last `n_done` gradient updates.
+function _sac_train_metrics!(metrics::AbstractDict, cache::RLCache, alg::SAC, n_done::Int, lr)
+    n_done > 0 || return metrics
+    _mean_last(key) = mean(@view cache.stats[key][(end - n_done + 1):end])
+    for (name, key) in _sac_logged_stats
+        metrics[name] = _mean_last(key)
+    end
+    if alg.ent_coef isa AutoEntropyCoefficient
+        metrics["train/entropy_loss"] = _mean_last(:entropy_losses)
+    end
+    metrics["train/learning_rate"] = lr
+    return metrics
 end

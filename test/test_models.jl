@@ -4,6 +4,8 @@ using DrillInterface
 using Random
 using Lux
 using ComponentArrays
+using Zygote
+using Enzyme
 include("setup.jl")
 using .TestSetup
 
@@ -269,4 +271,113 @@ end
 
     actions, log_probs, st = action_log_prob(layer, mock_obs, ps, st)
     @test size(actions) == (1, 10)
+end
+
+@testset "get_mlp without hidden layers has output_dim outputs" begin
+    init = OrthogonalInitializer{Float32}(1.0f0)
+    bias_init = (rng, dims...) -> zeros(Float32, dims...)
+    mlp = Drill.Models.get_mlp(4, 3, Int[], tanh, bias_init, init, init)
+    ps, st = Lux.setup(Random.Xoshiro(1), mlp)
+    y, _ = mlp(rand(Float32, 4, 5), ps, st)
+    @test size(y) == (3, 5)
+end
+
+@testset "SACModel without hidden layers has linear Q outputs" begin
+    obs_space = Box(-1.0f0, 1.0f0, (3,))
+    act_space = Box(-1.0f0, 1.0f0, (2,))
+    model = SACModel(obs_space, act_space; hidden_dims = Int[], activation = relu)
+    ps, st = Lux.setup(Random.Xoshiro(1), model)
+    obs = rand(Random.Xoshiro(2), Float32, 3, 6) .* 2 .- 1
+    acts = rand(Random.Xoshiro(3), Float32, 2, 6) .* 2 .- 1
+    q, _ = predict_values(model, obs, acts, ps, st)
+    @test size(q) == (2, 6)
+    for (i, branch) in enumerate(values(ps.critic_head))
+        par = branch.layer_1
+        expected = par.layer_1.weight * obs .+ par.layer_1.bias .+ par.layer_2.weight * acts
+        @test q[i, :] ≈ vec(expected)
+    end
+    # The zero-bias action branch stays zero with a linear connection, so some Q values are negative.
+    @test any(<(0), q)
+end
+
+@testset "Float64 Box models have Float64 weights and biases" begin
+    obs_space = Box(-1.0, 1.0, (3,))
+    act_space = Box(-1.0, 1.0, (2,))
+    for model in (
+            ActorCriticModel(obs_space, act_space; hidden_dims = [4]),
+            SACModel(obs_space, act_space; hidden_dims = [4]),
+            ActorCriticModel(obs_space, Discrete(3); hidden_dims = [4]),
+        )
+        ps, _ = Lux.setup(Random.Xoshiro(1), model)
+        leaves = Any[]
+        Lux.Functors.fmap(x -> (push!(leaves, x); x), ps)
+        @test !isempty(leaves)
+        @test all(x -> eltype(x) == Float64, leaves)
+    end
+end
+
+@testset "SACModel with 2D Box action space" begin
+    obs_space = Box(-1.0f0, 1.0f0, (3,))
+    act_space = Box(-1.0f0, 1.0f0, (2, 2))
+    model = SACModel(obs_space, act_space; hidden_dims = [8, 8])
+    ps, st = Lux.setup(Random.Xoshiro(1), model)
+    obs = rand(Random.Xoshiro(2), Float32, 3, 5)
+    acts = rand(Random.Xoshiro(3), Float32, 2, 2, 5) .* 2 .- 1
+    q, _ = predict_values(model, obs, acts, ps, st)
+    @test size(q) == (2, 5)
+    actions, log_probs, _ = action_log_prob(model, obs, ps, st)
+    @test size(actions) == (2, 2, 5)
+    @test length(log_probs) == 5
+
+    alg = SAC()
+    actor_ps = (; actor_feature_extractor = ps.actor_feature_extractor, actor_head = ps.actor_head, log_std = ps.log_std)
+    actor_st = (; actor_feature_extractor = st.actor_feature_extractor, actor_head = st.actor_head)
+    critic_ps = (; critic_feature_extractor = ps.critic_feature_extractor, critic_head = ps.critic_head)
+    critic_st = (; critic_feature_extractor = st.critic_feature_extractor, critic_head = st.critic_head)
+    data = (observations = obs, ent_coef = 0.1f0)
+    function actor_objective(actor_ps, actor_st, critic_ps, critic_st, data)
+        loss, new_st, _ = Drill.sac_actor_loss(
+            alg, model, actor_ps, actor_st, critic_ps, critic_st, data; rng = Random.Xoshiro(4)
+        )
+        return loss, new_st
+    end
+    critic_data = (observations = obs, actions = acts, target_q_values = randn(Random.Xoshiro(5), Float32, 5))
+    function critic_objective(critic_ps, critic_st, data)
+        loss, new_st, _ = Drill.sac_critic_loss(alg, model, critic_ps, critic_st, data)
+        return loss, new_st
+    end
+    results = map((AutoZygote(), AutoEnzyme())) do ad
+        actor_loss, _, actor_grad = Drill.value_and_gradient(ad, actor_objective, actor_ps, actor_st, critic_ps, critic_st, data)
+        critic_loss, _, critic_grad = Drill.value_and_gradient(ad, critic_objective, critic_ps, critic_st, critic_data)
+        (actor_loss, actor_grad, critic_loss, critic_grad)
+    end
+    (za, zag, zc, zcg), (ea, eag, ec, ecg) = results
+    @test isfinite(za) && isfinite(zc)
+    @test ea ≈ za
+    @test ec ≈ zc
+    @test eag.actor_head.layer_1.layer_2.weight ≈ zag.actor_head.layer_1.layer_2.weight
+    @test eag.log_std ≈ zag.log_std
+    for branch in (:layer_1, :layer_2)
+        e_par = getproperty(ecg.critic_head, branch).layer_1
+        z_par = getproperty(zcg.critic_head, branch).layer_1
+        @test e_par.layer_1.weight ≈ z_par.layer_1.weight
+        @test e_par.layer_2.layer_2.weight ≈ z_par.layer_2.layer_2.weight
+    end
+    @test !Drill.nested_all_zero(zcg.critic_head)
+end
+
+@testset "evaluate_actions on a QCritic model" begin
+    obs_space = Box(-1.0f0, 1.0f0, (3,))
+    act_space = Box(-1.0f0, 1.0f0, (2,))
+    model = SACModel(obs_space, act_space; hidden_dims = [8])
+    ps, st = Lux.setup(Random.Xoshiro(1), model)
+    obs = rand(Random.Xoshiro(2), Float32, 3, 4)
+    acts = rand(Random.Xoshiro(3), Float32, 2, 4) .* 2 .- 1
+    values, log_probs, entropies, _ = evaluate_actions(model, obs, acts, ps, st)
+    q, _ = predict_values(model, obs, acts, ps, st)
+    @test values ≈ q
+    @test size(values) == (2, 4)
+    @test length(log_probs) == 4
+    @test all(isfinite, entropies)
+    @test all(isfinite, log_probs)
 end

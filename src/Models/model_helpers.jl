@@ -30,7 +30,7 @@ function get_mlp(
     )
     layers = []
     if isempty(hidden_dims)
-        push!(layers, Dense(latent_dim, 1, init_weight = output_init, init_bias = bias_init))
+        push!(layers, Dense(latent_dim, output_dim, init_weight = output_init, init_bias = bias_init))
     else
         push!(
             layers, Dense(
@@ -90,27 +90,31 @@ function get_actor_head(
 end
 
 function get_q_mlp_tuple_input(
-        latent_dim::Int, action_dim::Int, hidden_dims::Vector{Int},
+        latent_dim::Int, action_shape::Tuple{Vararg{Int}}, hidden_dims::Vector{Int},
         activation::Function, bias_init, hidden_init, output_init
     )
-    # First layer: Parallel(connection, Dense_f, Dense_a) on (feats, actions).
-    # connection(a, b) = activation.(a .+ b). Dense_f has bias, Dense_a has zero bias (vcat equivalence).
-    connection(a, b) = activation.(a .+ b)
-    zeros_bias = (rng, bias_len) -> zeros(Float32, bias_len)
+    # First layer: Parallel(connection, Dense_f, Dense_a) on (feats, actions), equivalent to
+    # a Dense layer on vcat(feats, actions). Dense_a has a zero bias. Actions with more than
+    # one dimension are flattened in the action branch.
+    action_dim = prod(action_shape)
+    zero_bias = (rng, dims...) -> zero.(bias_init(rng, dims...))
+    function action_branch(out_dim, init_weight)
+        dense = Lux.Dense(action_dim, out_dim, identity; init_weight, init_bias = zero_bias)
+        return length(action_shape) > 1 ? Lux.Chain(Lux.FlattenLayer(), dense) : dense
+    end
     if isempty(hidden_dims)
+        linear_connection(a, b) = a .+ b
         first_layer = Lux.Parallel(
-            connection,
+            linear_connection,
             Lux.Dense(
                 latent_dim, 1; init_weight = output_init,
                 init_bias = bias_init
             ),
-            Lux.Dense(
-                action_dim, 1; init_weight = output_init,
-                init_bias = zeros_bias
-            ),
+            action_branch(1, output_init),
         )
         return Lux.Chain(first_layer)
     end
+    connection(a, b) = activation.(a .+ b)
     out_dim = hidden_dims[1]
     first_layer = Lux.Parallel(
         connection,
@@ -118,10 +122,7 @@ function get_q_mlp_tuple_input(
             latent_dim, out_dim, identity;
             init_weight = hidden_init, init_bias = bias_init
         ),
-        Lux.Dense(
-            action_dim, out_dim, identity;
-            init_weight = hidden_init, init_bias = zeros_bias
-        ),
+        action_branch(out_dim, hidden_init),
     )
     rest_layers = []
     for i in 2:length(hidden_dims)
@@ -147,10 +148,9 @@ function get_critic_head(
         latent_dim::Int, action_space::Box, hidden_dims::Vector{Int},
         activation::Function, bias_init, hidden_init, output_init, critic_type::QCritic
     )
-    action_dim = size(action_space) |> prod
     chains = [
         get_q_mlp_tuple_input(
-            latent_dim, action_dim, hidden_dims, activation, bias_init,
+            latent_dim, size(action_space), hidden_dims, activation, bias_init,
             hidden_init, output_init
         ) for _ in 1:critic_type.n_critics
     ]
