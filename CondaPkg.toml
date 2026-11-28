@@ -1,0 +1,5 @@
+# Pin Python and libpython below 3.14 during development and testing: PythonCall v0.9.37
+# segfaults in CPython 3.14's GC/stackref path when WandbLogger calls wandb.init.
+[dev.deps]
+python = ">=3.10,<3.14"
+libpython = ">=3.10,<3.14"

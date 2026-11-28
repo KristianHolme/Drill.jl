@@ -12,6 +12,7 @@ import ..Buffers: get_data_loader
 const _Drill = parentmodule(@__MODULE__)
 const on_rollout_start = _Drill.on_rollout_start
 const on_rollout_end = _Drill.on_rollout_end
+const on_update_end = _Drill.on_update_end
 
 function train_step!(cache::RLCache{<:Any, <:SAC}, alg::SAC)
     env = cache.prob.env
@@ -59,6 +60,11 @@ function train_step!(cache::RLCache{<:Any, <:SAC}, alg::SAC)
     set_step!(cache.logger, cache.steps_taken)
     train_metrics["train/total_steps"] = cache.steps_taken
     log_metrics!(cache.logger, train_metrics)
+
+    if !_callbacks_continue(cache.callbacks, on_update_end, cache)
+        cache.retcode = ReturnCode.Terminated
+        return cache
+    end
 
     showvalues = [
         ("fps", fps),

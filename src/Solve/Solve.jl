@@ -31,6 +31,7 @@ const on_rollout_start = _Drill.on_rollout_start
 const on_step = _Drill.on_step
 const on_training_end = _Drill.on_training_end
 const on_training_start = _Drill.on_training_start
+const on_update_end = _Drill.on_update_end
 const RLProblem = _Drill.RLProblem
 const check_compatible = _Drill.check_compatible
 import ..DrillLogging: AbstractTrainingLogger, NoTrainingLogger
