@@ -41,10 +41,10 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .condapkg-ci
-          key: condapkg-v2-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-${{ hashFiles('Project.toml', 'test/Project.toml') }}
+          key: condapkg-v3-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-${{ hashFiles('Project.toml', 'test/Project.toml', 'CondaPkg.toml') }}
           restore-keys: |
-            condapkg-v2-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-
-            condapkg-v2-${{ runner.os }}-${{ matrix.arch }}-
+            condapkg-v3-${{ runner.os }}-${{ matrix.arch }}-julia-${{ matrix.version }}-
+            condapkg-v3-${{ runner.os }}-${{ matrix.arch }}-
       - uses: julia-actions/julia-buildpkg@v1
       - uses: julia-actions/julia-runtest@v1
         with:
