@@ -47,7 +47,7 @@ include("inference.jl")
 include("collect.jl")
 include("init.jl")
 include("step.jl")
-include("solve.jl")
+include("solve_loop.jl")
 include("io.jl")
 include("device_adapt.jl")
 
