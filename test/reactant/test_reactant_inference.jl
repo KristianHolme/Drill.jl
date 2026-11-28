@@ -48,6 +48,39 @@ using .TestSetup
     @test Drill.reactant_cache_entry_count(cache) > cache_size_stochastic
 end
 
+@testset "Reactant stochastic inference advances a cached device RNG" begin
+    env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    Reactant.set_default_backend("cpu")
+    device = Lux.reactant_device()
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 2)
+    cache = init(RLProblem(env, layer), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(42), device)
+    observations = observe(env)
+    rng = Random.Xoshiro(23)
+
+    actions_1 = predict_actions(cache, observations; deterministic = false, rng)
+    entries = Drill.reactant_cache_entry_count(cache)
+    actions_2 = predict_actions(cache, observations; deterministic = false, rng)
+    @test actions_1 != actions_2
+    @test Drill.reactant_cache_entry_count(cache) == entries
+
+    rollout_1, _, _ = Drill.get_action_and_values(cache, observations)
+    entries = Drill.reactant_cache_entry_count(cache)
+    rollout_2, _, _ = Drill.get_action_and_values(cache, observations)
+    @test rollout_1 != rollout_2
+    @test Drill.reactant_cache_entry_count(cache) == entries
+    # One device RNG for `rng` and one for `cache.rng`
+    @test length(cache.inference_cache.rngs) == 2
+
+    policy = extract_policy(cache)
+    deployed_1 = policy(observations; deterministic = false, rng)
+    entries = Drill.reactant_cache_entry_count(policy)
+    deployed_2 = policy(observations; deterministic = false, rng)
+    @test deployed_1 != deployed_2
+    @test Drill.reactant_cache_entry_count(policy) == entries
+    @test length(policy.cache.rngs) == 1
+end
+
 @testset "Reactant deployment inference populates cache and recompiles on shape change" begin
     continuous_env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
     continuous_obs_space = DrillInterface.observation_space(continuous_env)

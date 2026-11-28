@@ -15,14 +15,13 @@ function _loss_only(f::F, x, aux_ref, args...) where {F}
     return loss
 end
 
-# A Ref with the concrete type of `f(x, args...)[2]`
+# A Ref for `f(x, args...)[2]`: typed when inference gives a concrete type, else `Ref{Any}`
 function _aux_ref(f::F, x, args...) where {F}
     R = Core.Compiler.return_type(f, Tuple{typeof(x), map(typeof, args)...})
     if R <: Tuple{Any, Any} && isconcretetype(fieldtype(R, 2))
         return Ref{fieldtype(R, 2)}()
     end
-    _, aux = f(x, args...)
-    return Ref{typeof(aux)}()
+    return Ref{Any}(nothing)
 end
 
 function _primal_mode(ad::AutoEnzyme)

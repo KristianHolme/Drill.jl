@@ -15,21 +15,28 @@ using Reactant: Reactant, @compile
 
 const Enzyme = Reactant.Enzyme
 
-struct ReactantCompileKey
-    surface::Any
-    input_type::Type
-    input_size::Tuple
-    mode::Any
+struct ReactantCompileKey{S, IT, IS, M}
+    surface::S
+    input_type::IT
+    input_size::IS
+    mode::M
 end
 
+# Compiled functions, and the device RNG made for each host RNG. A device RNG is reused
+# across calls, so the compiled functions advance its state.
 mutable struct ReactantInferenceCache
     entries::Dict{ReactantCompileKey, Any}
+    rngs::IdDict{Any, Any}
 end
 
 MLDataDevices.isleaf(::ReactantInferenceCache) = true
 
 function ReactantInferenceCache()
-    return ReactantInferenceCache(Dict{ReactantCompileKey, Any}())
+    return ReactantInferenceCache(Dict{ReactantCompileKey, Any}(), IdDict{Any, Any}())
+end
+
+function _device_rng(cache::ReactantInferenceCache, dev::ReactantDevice, rng)
+    return get!(() -> Adapt.adapt(dev, rng), cache.rngs, rng)
 end
 
 function _get_cache(x)
@@ -104,7 +111,7 @@ function Drill.execute_rollout_action_values(
     )
     cache = ensure_reactant_cache!(cache_owner)
     model = _runtime_model(cache_owner)
-    rrng = Adapt.adapt(dev, rng)
+    rrng = _device_rng(cache, dev, rng)
     key = cache_key(:rollout_action_values, obs; mode = :stochastic)
     compiled = lookup_or_compile!(
         cache, key, () -> begin
@@ -140,7 +147,7 @@ function Drill.execute_rollout_predict_actions(
         return compiled(model, obs, ps, st)
     end
 
-    rrng = Adapt.adapt(dev, rng)
+    rrng = _device_rng(cache, dev, rng)
     key = cache_key(:rollout_predict_actions, obs; mode = :stochastic)
     compiled = lookup_or_compile!(
         cache, key, () -> begin
@@ -200,7 +207,7 @@ function Drill.execute_deployment_predict_actions(
         return compiled(layer, obs, ps, st)
     end
 
-    rrng = Adapt.adapt(dev, rng)
+    rrng = _device_rng(cache, dev, rng)
     key = cache_key(:deployment_predict_actions, obs; mode = :stochastic)
     compiled = lookup_or_compile!(
         cache, key, () -> begin
@@ -255,9 +262,13 @@ end
 
 _array_sizes(x) = Tuple(size(l) for l in fleaves(x) if l isa AbstractArray)
 
+# Array sizes that select the compiled update. The learner and optimizer state keep their
+# shapes, so only the batch (the fourth argument of `ppo_update` and `sac_update`) is read.
+_update_shape_key(args::Tuple) = length(args) >= 4 ? _array_sizes(args[4]) : _array_sizes(args)
+
 function Drill.run_update(dev::ReactantDevice, cache::Drill.RLCache, update::F, args...) where {F}
     compile_cache = ensure_reactant_cache!(cache)
-    key = ReactantCompileKey(update, typeof(args), _array_sizes(args), nothing)
+    key = ReactantCompileKey(update, typeof(args), _update_shape_key(args), nothing)
     compiled = lookup_or_compile!(compile_cache, key, () -> @compile update(args...))
     return compiled(args...)
 end
