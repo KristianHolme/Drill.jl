@@ -1,7 +1,6 @@
 using Test
 using Drill
 using DrillInterface
-using Enzyme
 using SciMLBase: ReturnCode
 include("setup.jl")
 using .TestSetup
@@ -13,7 +12,7 @@ using .TestSetup
     env = NormalizeWrapperEnv(env, gamma = alg.gamma)
 
     layer = ActorCriticModel(observation_space(env), action_space(env))
-    cache = init(RLProblem(env, layer), alg; max_steps = 3000, verbosity = 0)
+    cache = init(RLProblem(env, layer), alg; max_steps = 3000, verbosity = 0, ad_type = ConstantAD())
 
     function test_cache(cache, keys_to_check::Vector{Symbol})
         for key in keys_to_check
@@ -63,7 +62,7 @@ end
         env = NormalizeWrapperEnv(env, gamma = alg.gamma)
 
         layer = ActorCriticModel(observation_space(env), action_space(env))
-        cache = init(RLProblem(env, layer), alg; max_steps = 3000, verbosity = 0)
+        cache = init(RLProblem(env, layer), alg; max_steps = 3000, verbosity = 0, ad_type = ConstantAD())
         return cache, env, alg
     end
 
@@ -127,7 +126,7 @@ end
 
         cache = init(
             RLProblem(env, layer), alg;
-            max_steps = 128, verbosity = 0, callbacks = [PPOOrderCallback(false)],
+            max_steps = 128, verbosity = 0, ad_type = ConstantAD(), callbacks = [PPOOrderCallback(false)],
         )
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Success
@@ -141,7 +140,7 @@ end
         empty!(update_end_updates)
         cache_stop = init(
             RLProblem(env, layer), alg;
-            max_steps = 128, verbosity = 0, callbacks = [PPOOrderCallback(true)],
+            max_steps = 128, verbosity = 0, ad_type = ConstantAD(), callbacks = [PPOOrderCallback(true)],
         )
         sol_stop = solve!(cache_stop)
         @test sol_stop.retcode == ReturnCode.Terminated
@@ -182,7 +181,7 @@ end
 
         cache = init(
             RLProblem(env, layer), alg;
-            max_steps = 16, verbosity = 0, callbacks = [SACOrderCallback(true)],
+            max_steps = 16, verbosity = 0, ad_type = ConstantAD(), callbacks = [SACOrderCallback(true)],
         )
         sol = solve!(cache)
         @test sol.retcode == ReturnCode.Terminated
