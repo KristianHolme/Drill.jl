@@ -80,6 +80,31 @@ end
     @test_throws ArgumentError Drill.value_and_gradient(:not_an_ad_backend, f, (; w = [1.0f0], b = [1.0f0]), [1.0f0])
 end
 
+@testset "value_and_gradient runs f once when aux is not inferred" begin
+    calls = Ref(0)
+    named = Ref(true)
+    # aux is a NamedTuple or `nothing`, so its inferred type is not concrete
+    function g(x, a)
+        calls[] += 1
+        aux = named[] ? (; n = length(x.w)) : nothing
+        return sum(a .* x.w .^ 2), aux
+    end
+    R = Core.Compiler.return_type(g, Tuple{typeof((; w = Float32[1])), Vector{Float32}})
+    @test !isconcretetype(fieldtype(R, 2))
+    for (name, ad) in (("Zygote", AutoZygote()), ("Enzyme", AutoEnzyme()))
+        @testset "$name" begin
+            x = (; w = Float32[1, -2, 3])
+            a = Float32[2, 3, 4]
+            calls[] = 0
+            loss, aux, grad = Drill.value_and_gradient(ad, g, x, a)
+            @test calls[] == 1
+            @test loss ≈ 2 * 1 + 3 * 4 + 4 * 9
+            @test aux == (; n = 3)
+            @test grad.w ≈ 2 .* a .* x.w
+        end
+    end
+end
+
 @testset "global_norm and clip_by_global_norm!" begin
     grads = (; a = Float32[3], b = (; c = Float32[4], d = nothing), e = nothing)
     n = Drill.global_norm(grads)
@@ -206,6 +231,21 @@ end
     )
     solve!(reference)
     @test reference.gradient_updates == 8
+end
+
+@testset "Learner state copy keeps a backup across updates" begin
+    env, alg, cache = ppo_setup()
+    batch = ppo_batch(cache, alg, env)
+    learner = cache.learner
+    backup = deepcopy(learner)
+    learner, _ = ppo_update(alg, cache.model, learner, batch, AutoZygote())
+    @test Drill.Algorithms._copy_learner_state!(backup, learner) === backup
+    expected = numeric_leaves(learner)
+    @test numeric_leaves(backup) == expected
+    # The update writes into the learner's arrays and optimizer state, not the backup's
+    learner, _ = ppo_update(alg, cache.model, learner, batch, AutoZygote())
+    @test numeric_leaves(learner) != expected
+    @test numeric_leaves(backup) == expected
 end
 
 @testset "Learner save/load round trip" begin

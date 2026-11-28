@@ -112,17 +112,18 @@ function _ppo_epochs!(cache::RLCache, alg::PPO)
     names = (:loss, :policy_loss, :value_loss, :entropy_loss, :approx_kl_div, :clip_fraction, :grad_norm)
     history = NamedTuple{names}(ntuple(_ -> Float32[], length(names)))
     learner = cache.learner
+    # The update may reuse the learner's memory. `backup` holds the state before each
+    # minibatch, to fall back to when the KL early stop rejects the step.
+    backup = isnothing(kl_threshold) ? nothing : deepcopy(learner)
     for epoch in 1:alg.epochs
         stop = false
         for batch in dev(data_loader)
-            # The update may reuse the learner's memory; keep a copy to fall back to when
-            # the KL early stop rejects the step.
-            previous = isnothing(kl_threshold) ? nothing : deepcopy(learner)
+            isnothing(backup) || _copy_learner_state!(backup, learner)
             learner, metrics = run_update(dev, cache, ppo_update, alg, cache.model, learner, batch, ad)
             metrics = host_metrics(metrics)
             isfinite(metrics.loss) || error("PPO loss is not finite (epoch $epoch): $(metrics.loss)")
             if !isnothing(kl_threshold) && metrics.approx_kl_div > 1.5f0 * kl_threshold
-                learner = previous
+                learner = backup
                 stop = true
                 break
             end
@@ -134,3 +135,33 @@ function _ppo_epochs!(cache::RLCache, alg::PPO)
     cache.learner = learner
     return history
 end
+
+# Copy the numeric state of `src` into `dest`, a learner with the same structure: arrays
+# in place, and the optimizer states of every `Optimisers.Leaf`.
+function _copy_learner_state!(dest, src)
+    _copy_state!(dest, src)
+    return dest
+end
+
+function _copy_state!(dest::AbstractArray{<:Number}, src::AbstractArray{<:Number})
+    copyto!(dest, src)
+    return nothing
+end
+function _copy_state!(dest::Optimisers.Leaf, src::Optimisers.Leaf)
+    dest.state = _copied_state(dest.state, src.state)
+    dest.frozen = src.frozen
+    return nothing
+end
+function _copy_state!(dest, src)
+    Functors.isleaf(dest) && return nothing
+    foreach(_copy_state!, Functors.children(dest), Functors.children(src))
+    return nothing
+end
+
+# Optimizer state with the values of `src`: arrays of `dest` hold the copy, immutable
+# numbers come from `src`, and mutable (device) numbers are copied, because updates can
+# write into them.
+_copied_state(dest::AbstractArray{<:Number}, src::AbstractArray{<:Number}) = copyto!(dest, src)
+_copied_state(dest::Union{Tuple, NamedTuple}, src::Union{Tuple, NamedTuple}) = map(_copied_state, dest, src)
+_copied_state(::Number, src::Number) = ismutable(src) ? copy(src) : src
+_copied_state(dest, src) = src

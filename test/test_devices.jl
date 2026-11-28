@@ -161,6 +161,69 @@ end
     @test Drill.reactant_cache_entry_count(r_cache) == 1
 end
 
+# Host copies of every number and numeric array in a learner, in a fixed order
+function host_numbers(x, out = Any[])
+    if x isa AbstractArray{<:Number}
+        push!(out, Array(x))
+    elseif x isa Reactant.RNumber
+        push!(out, Reactant.to_number(x))
+    elseif x isa Number
+        push!(out, x)
+    elseif x isa AbstractArray || x isa Tuple || x isa NamedTuple
+        foreach(y -> host_numbers(y, out), x)
+    elseif x isa AbstractRNG || x isa Function || x === nothing
+        nothing
+    elseif isstructtype(typeof(x))
+        foreach(f -> host_numbers(getfield(x, f), out), fieldnames(typeof(x)))
+    end
+    return out
+end
+
+@testset "Learner state copy keeps a backup across compiled updates" begin
+    env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1)
+    Reactant.set_default_backend("cpu")
+    dev = Lux.reactant_device()
+    cache = init(RLProblem(env, layer), alg; max_steps = 16, verbosity = 0, rng = Random.Xoshiro(42), device = dev)
+    Drill.collect_rollout!(cache.buffer, cache, alg, env)
+    Drill.prepare_rollout!(cache.buffer, alg)
+    b = cache.buffer
+    batch = dev(
+        (
+            b.observations, Drill.prepare_training_actions(b.actions, action_space(b)),
+            b.advantages, b.returns, b.logprobs, b.values,
+        )
+    )
+    ad = Drill.gradient_backend(dev, AutoEnzyme())
+    learner = cache.learner
+    backup = deepcopy(learner)
+    learner, _ = Drill.run_update(dev, cache, ppo_update, alg, cache.model, learner, batch, ad)
+    Drill.Algorithms._copy_learner_state!(backup, learner)
+    expected = host_numbers(learner)
+    @test host_numbers(backup) == expected
+    entries = Drill.reactant_cache_entry_count(cache)
+    # The compiled update writes into the learner's buffers, not the backup's
+    learner, _ = Drill.run_update(dev, cache, ppo_update, alg, cache.model, learner, batch, ad)
+    @test host_numbers(learner) != expected
+    @test host_numbers(backup) == expected
+    @test Drill.reactant_cache_entry_count(cache) == entries
+end
+
+@testset "PPO KL early stop with Reactant device" begin
+    env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 4, target_kl = 1.0f-12)
+    Reactant.set_default_backend("cpu")
+    device = Lux.reactant_device()
+    cache = init(RLProblem(env, layer), alg; max_steps = 16, verbosity = 0, rng = Random.Xoshiro(42), device)
+    cache.ad_type = AutoEnzyme()
+    initial = deepcopy(cpu_device()(Drill.parameters(cache)))
+    solve!(cache)
+    @test cache.gradient_updates <= 1
+    @test (cpu_device()(Drill.parameters(cache)) == initial) == (cache.gradient_updates == 0)
+end
+
 @testset "PPO constructor builds learner on Reactant device without warning" begin
     continuous_env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
     continuous_obs_space = DrillInterface.observation_space(continuous_env)
@@ -239,6 +302,39 @@ end
     @test length(values) == size(observations, 2)
     @test length(logprobs) == size(observations, 2)
     @test Drill.reactant_cache_entry_count(cache) > cache_size_stochastic
+end
+
+@testset "Reactant stochastic inference advances a cached device RNG" begin
+    env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    Reactant.set_default_backend("cpu")
+    device = Lux.reactant_device()
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 2)
+    cache = init(RLProblem(env, layer), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(42), device)
+    observations = observe(env)
+    rng = Random.Xoshiro(23)
+
+    actions_1 = predict_actions(cache, observations; deterministic = false, rng)
+    entries = Drill.reactant_cache_entry_count(cache)
+    actions_2 = predict_actions(cache, observations; deterministic = false, rng)
+    @test actions_1 != actions_2
+    @test Drill.reactant_cache_entry_count(cache) == entries
+
+    rollout_1, _, _ = Drill.get_action_and_values(cache, observations)
+    entries = Drill.reactant_cache_entry_count(cache)
+    rollout_2, _, _ = Drill.get_action_and_values(cache, observations)
+    @test rollout_1 != rollout_2
+    @test Drill.reactant_cache_entry_count(cache) == entries
+    # One device RNG for `rng` and one for `cache.rng`
+    @test length(cache.inference_cache.rngs) == 2
+
+    policy = extract_policy(cache)
+    deployed_1 = policy(observations; deterministic = false, rng)
+    entries = Drill.reactant_cache_entry_count(policy)
+    deployed_2 = policy(observations; deterministic = false, rng)
+    @test deployed_1 != deployed_2
+    @test Drill.reactant_cache_entry_count(policy) == entries
+    @test length(policy.cache.rngs) == 1
 end
 
 @testset "Reactant deployment inference populates cache and recompiles on shape change" begin
