@@ -1,22 +1,57 @@
-@kwdef struct SAC{T <: AbstractFloat, E <: AbstractEntropyCoefficient, LR} <: OffPolicyAlgorithm
-    learning_rate::LR = 3.0f-4
-    buffer_capacity::Int = 1_000_000
-    start_steps::Int = 100
-    batch_size::Int = 256
-    tau::T = 0.005f0
-    gamma::T = 0.99f0
-    train_freq::Int = 1
-    gradient_steps::Int = 1
-    ent_coef::E = AutoEntropyCoefficient()
-    target_update_interval::Int = 1
-    optimizer::Type{<:Optimisers.AbstractRule} = Optimisers.Adam
+struct SAC{T <: AbstractFloat, E <: AbstractEntropyCoefficient, LR} <: OffPolicyAlgorithm
+    learning_rate::LR
+    buffer_capacity::Int
+    start_steps::Int
+    batch_size::Int
+    tau::T
+    gamma::T
+    train_freq::Int
+    gradient_steps::Int
+    ent_coef::E
+    target_update_interval::Int
+    optimizer::Type{<:Optimisers.AbstractRule}
 end
 
-function make_optimizer(optimizer_type::Type{<:Optimisers.Adam}, alg::SAC)
-    return optimizer_type(eta = learning_rate(alg, 0), epsilon = 1.0f-5)
+function SAC(;
+        learning_rate = 3.0f-4,
+        buffer_capacity::Int = 1_000_000,
+        start_steps::Int = 100,
+        batch_size::Int = 256,
+        tau::Real = 0.005f0,
+        gamma::Real = 0.99f0,
+        train_freq::Int = 1,
+        gradient_steps::Int = 1,
+        ent_coef::AbstractEntropyCoefficient = AutoEntropyCoefficient(),
+        target_update_interval::Int = 1,
+        optimizer::Type{<:Optimisers.AbstractRule} = Optimisers.Adam,
+    )
+    T = promote_type(
+        typeof(float(tau)),
+        typeof(float(gamma)),
+        learning_rate isa Real ? typeof(float(learning_rate)) : Float32,
+    )
+    lr = learning_rate isa Real ? T(learning_rate) : learning_rate
+    return SAC{T, typeof(ent_coef), typeof(lr)}(
+        lr,
+        buffer_capacity,
+        start_steps,
+        batch_size,
+        T(tau),
+        T(gamma),
+        train_freq,
+        gradient_steps,
+        ent_coef,
+        target_update_interval,
+        optimizer,
+    )
 end
 
-function make_optimizer(optimizer_type::Type{<:Optimisers.AbstractRule}, alg::SAC)
+function make_optimizer(optimizer_type::Type{<:Optimisers.Adam}, alg::Union{PPO, SAC})
+    eta = learning_rate(alg, 0)
+    return optimizer_type(; eta, epsilon = oftype(eta, 1.0e-5))
+end
+
+function make_optimizer(optimizer_type::Type{<:Optimisers.AbstractRule}, alg::Union{PPO, SAC})
     return optimizer_type(learning_rate(alg, 0))
 end
 

@@ -1,14 +1,14 @@
 module Models
 
 import Lux
-using Lux: AbstractLuxLayer, Chain, Dense, ReshapeLayer, orthogonal, zeros32
+using Lux: AbstractLuxLayer, Chain, Dense, ReshapeLayer, orthogonal
 using Random: AbstractRNG, default_rng
 
 import DrillInterface: AbstractSpace, Box, Discrete, action_space, observation_space
 using DrillInterface: batch
 
 using ..DrillDistributions: BatchedCategorical, BatchedDiagGaussian, BatchedSquashedDiagGaussian,
-    logpdf, entropy, mode
+    logpdf, entropy, mode, sample_and_logpdf
 
 include("types.jl")
 include("model_types.jl")
