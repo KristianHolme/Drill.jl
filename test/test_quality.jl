@@ -7,6 +7,7 @@ using JET
 # ran before on this worker.
 using DearDiary: DearDiary
 using TensorBoardLogger: TensorBoardLogger
+using UnicodePlots: UnicodePlots
 using Wandb: Wandb
 
 @testset "Code quality (Aqua.jl)" begin
@@ -35,6 +36,7 @@ end
             :Drill_ReactantExt,
             :Drill_ZygoteExt,
             :Drill_EnzymeExt,
+            :Drill_UnicodePlotsExt,
         )
         ext = Base.get_extension(Drill, ext_name)
         ext === nothing || push!(modules, ext)

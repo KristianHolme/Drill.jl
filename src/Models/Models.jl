@@ -22,7 +22,8 @@ include("model_methods.jl")
 export AbstractModel, AbstractActorCriticModel, AbstractNoise, AbstractWeightInitializer
 export CriticType, QCritic, VCritic
 export FeatureSharing, SharedFeatures, SeparateFeatures
-export StateIndependantNoise, StateDependentNoise, NoNoise
+export StateIndependentNoise, StateDependentNoise, NoNoise
+Base.@deprecate_binding StateIndependantNoise StateIndependentNoise true
 export ContinuousActorCriticModel, DiscreteActorCriticModel, ActorCriticModel
 export OrthogonalInitializer
 export predict_actions, predict_values, evaluate_actions, action_log_prob,

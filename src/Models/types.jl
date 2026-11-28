@@ -103,7 +103,7 @@ function action_log_prob end
 
 abstract type AbstractNoise end
 
-struct StateIndependantNoise <: AbstractNoise end
+struct StateIndependentNoise <: AbstractNoise end
 struct StateDependentNoise <: AbstractNoise end
 struct NoNoise <: AbstractNoise end
 

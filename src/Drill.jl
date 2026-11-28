@@ -25,11 +25,11 @@ include("Logging/Logging.jl")
 include("Wrappers/Wrappers.jl")
 @reexport using .Wrappers
 
-include("Utils/Utils.jl")
-@reexport using .Utils
-
 include("Adapters/Adapters.jl")
 @reexport using .Adapters
+
+include("Utils/Utils.jl")
+@reexport using .Utils
 
 include("Models/Models.jl")
 @reexport using .Models

@@ -480,14 +480,17 @@ end
     @test !isfull(buffer)
 
     Drill.collect_rollout!(buffer, cache, alg, env, n_steps)
-    @test size(buffer) == n_steps * n_envs
+    @test length(buffer) == n_steps * n_envs
+    @test size(buffer) == (n_steps * n_envs,)
 
     Drill.collect_rollout!(buffer, cache, alg, env, train_freq)
-    @test size(buffer) == buffer_capacity
+    @test length(buffer) == buffer_capacity
+    @test size(buffer) == (buffer_capacity,)
     @test isfull(buffer)
 
     empty!(buffer)
-    @test size(buffer) == 0
+    @test length(buffer) == 0
+    @test size(buffer) == (0,)
     @test isempty(buffer)
 end
 

@@ -9,7 +9,7 @@ using Statistics: mean, std
 
 import DrillInterface: AbstractSpace, Box, Discrete, action_space
 
-import ..Adapters: ClampAdapter, DiscreteAdapter, ScaleAdapter
+import ..Adapters: ClampAdapter, DiscreteAdapter, ScaleAdapter, to_env
 import ..Models: AbstractActorCriticModel, ContinuousActorCriticModel,
     CriticType, QCritic, VCritic, SeparateFeatures, SharedFeatures,
     action_log_prob, action_log_prob_from_features, actor_features, critic_features,

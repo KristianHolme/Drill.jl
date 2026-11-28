@@ -33,7 +33,7 @@ function ContinuousActorCriticModel(
     return ContinuousActorCriticModel{
         typeof(observation_space),
         typeof(action_space),
-        StateIndependantNoise,
+        StateIndependentNoise,
         typeof(critic_type),
         F,
         typeof(feature_extractor),

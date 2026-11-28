@@ -270,3 +270,11 @@ end
     actions, log_probs, st = action_log_prob(layer, mock_obs, ps, st)
     @test size(actions) == (1, 10)
 end
+
+@testset "StateIndependentNoise naming" begin
+    layer = ContinuousActorCriticModel(Box(-1.0f0, 1.0f0, (2,)), Box(-1.0f0, 1.0f0, (1,)))
+    @test layer isa ContinuousActorCriticModel{<:Any, <:Any, StateIndependentNoise}
+    @test StateIndependentNoise <: AbstractNoise
+    @test Base.isdeprecated(Drill.Models, :StateIndependantNoise)
+    @test getproperty(Drill.Models, :StateIndependantNoise) === StateIndependentNoise
+end
