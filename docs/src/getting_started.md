@@ -54,7 +54,7 @@ sol = solve(prob, sac; max_steps = 500_000, verbosity = (; meter = 1, timer = 0)
 | ------------ | ------- | ---------------------------------- |
 | `gamma`      | 0.99    | Discount factor                    |
 | `gae_lambda` | 0.95    | GAE lambda                         |
-| `clip_range` | 0.2     | PPO clipping range                 |
+| `clip_range` | 0.2     | PPO clipping range, or a schedule  |
 | `ent_coef`   | 0.0     | Entropy coefficient, or a schedule |
 | `n_steps`    | 2048    | Steps per rollout                  |
 | `batch_size` | 64      | Minibatch size                     |

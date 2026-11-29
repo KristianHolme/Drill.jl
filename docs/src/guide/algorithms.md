@@ -75,11 +75,11 @@ sac = SAC(ent_coef = AutoEntropyCoefficient())
 
 ## Schedules
 
-`learning_rate`, and the PPO `ent_coef`, take a number or a schedule. A schedule is a
-function of the training progress `p`, the fraction of `max_steps` taken so far, from 0 at
-the start to 1 at the end. The learning rate is updated after each rollout for PPO and after each collection
-step for SAC, before the gradient updates. The PPO entropy coefficient is updated after
-each rollout.
+`learning_rate`, and the PPO `ent_coef`, `clip_range` and `clip_range_vf`, take a number
+or a schedule. A schedule is a function of the training progress `p`, the fraction of
+`max_steps` taken so far, from 0 at the start to 1 at the end. The values are updated
+after each rollout for PPO and after each collection step for SAC, before the gradient
+updates.
 
 ```julia
 ppo = PPO(; learning_rate = LinearSchedule(3f-4, 0f0))       # linear decay to 0
@@ -87,11 +87,14 @@ sac = SAC(; learning_rate = CosineSchedule(1f-3, 1f-5))      # cosine annealing
 ppo = PPO(; learning_rate = ExponentialSchedule(1f-3, 1f-5)) # geometric decay
 ppo = PPO(; learning_rate = p -> p < 0.1f0 ? 3f-5 : 3f-4)    # any function of p
 ppo = PPO(; ent_coef = LinearSchedule(1f-2, 0f0))            # entropy bonus decays to 0
+ppo = PPO(; clip_range = LinearSchedule(0.2f0, 0.05f0))      # tighter clipping over time
 ```
 
 The current learning rate is logged as `train/learning_rate` and recorded in
-`cache.stats[:learning_rates]`. The PPO entropy coefficient is logged as
-`train/entropy_coefficient` and recorded in `cache.stats[:entropy_coefficients]`. With
+`cache.stats[:learning_rates]`. The PPO loss values are logged as
+`train/entropy_coefficient`, `train/clip_range` and `train/clip_range_vf`, and recorded in
+`cache.stats[:entropy_coefficients]`, `cache.stats[:clip_ranges]` and
+`cache.stats[:clip_ranges_vf]`. `loss_parameters(alg, p)` gives their values at progress `p`. With
 UnicodePlots loaded, a schedule shows as a plot in the REPL, and `lineplot(schedule)`
 returns the plot:
 

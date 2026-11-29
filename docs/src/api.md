@@ -45,6 +45,7 @@ RLProblem
 ```@docs
 PPO
 SAC
+loss_parameters
 ```
 
 ### Schedules
