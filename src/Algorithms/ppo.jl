@@ -3,9 +3,11 @@ struct NormalizeAdvantages <: AbstractAdvantageStrategy end
 struct RawAdvantages <: AbstractAdvantageStrategy end
 
 abstract type AbstractClipVFStrategy{T <: AbstractFloat} end
-struct ClipVF{T <: AbstractFloat} <: AbstractClipVFStrategy{T}
-    value::T
+# `value` is a number of type `T` or a schedule
+struct ClipVF{T <: AbstractFloat, V} <: AbstractClipVFStrategy{T}
+    value::V
 end
+ClipVF{T}(value::V) where {T <: AbstractFloat, V} = ClipVF{T, V}(value)
 struct NoClipVF{T <: AbstractFloat} <: AbstractClipVFStrategy{T} end
 
 abstract type AbstractKLTargetStrategy{T <: AbstractFloat} end
@@ -21,10 +23,11 @@ struct PPO{
         KLS <: AbstractKLTargetStrategy{T},
         LR,
         EC,
+        CR,
     } <: OnPolicyAlgorithm
     gamma::T
     gae_lambda::T
-    clip_range::T
+    clip_range::CR
     ent_coef::EC
     vf_coef::T
     max_grad_norm::T
@@ -86,8 +89,9 @@ updates of size `batch_size`.
 - `gae_lambda = 0.95f0`: GAE lambda
 - `clip_range = 0.2f0`: clipping range of the policy ratio
 - `clip_range_vf = nothing`: clipping range of the value function, or `nothing` for no clipping
-- `ent_coef = 0.0f0`: entropy coefficient, a number or an [`AbstractSchedule`](@ref) / function of
-  training progress
+- `ent_coef = 0.0f0`: entropy coefficient
+- `learning_rate`, `clip_range`, `clip_range_vf` and `ent_coef` take a number or an
+  [`AbstractSchedule`](@ref) / function of training progress
 - `vf_coef = 0.5f0`: value loss coefficient
 - `max_grad_norm = 0.5f0`: maximum global gradient norm
 - `target_kl = nothing`: stop the epoch loop when the approximate KL divergence exceeds
@@ -96,13 +100,13 @@ updates of size `batch_size`.
 - `n_steps = 2048`: steps per env per rollout
 - `batch_size = 64`: minibatch size
 - `epochs = 10`: passes over the rollout per update
-- `learning_rate = 3f-4`: a number or an [`AbstractSchedule`](@ref) / function of training progress
+- `learning_rate = 3f-4`: learning rate
 - `optimizer = Optimisers.Adam`: optimizer rule type
 """
 function PPO(;
         gamma::Real = 0.99f0,
         gae_lambda::Real = 0.95f0,
-        clip_range::Real = 0.2f0,
+        clip_range = 0.2f0,
         clip_range_vf = nothing,
         ent_coef = 0.0f0,
         vf_coef::Real = 0.5f0,
@@ -118,26 +122,27 @@ function PPO(;
     T = promote_type(
         typeof(float(gamma)),
         typeof(float(gae_lambda)),
-        typeof(float(clip_range)),
-        ent_coef isa Real ? typeof(float(ent_coef)) : Float32,
+        _float_type(clip_range),
+        _float_type(ent_coef),
         typeof(float(vf_coef)),
         typeof(float(max_grad_norm)),
-        learning_rate isa Real ? typeof(float(learning_rate)) : Float32,
-        isnothing(clip_range_vf) ? Float32 : typeof(float(clip_range_vf)),
+        _float_type(learning_rate),
+        _float_type(clip_range_vf),
         isnothing(target_kl) ? Float32 : typeof(float(target_kl)),
     )
     advantage_strategy = convert(AbstractAdvantageStrategy, normalize_advantage)
-    clip_vf_strategy = convert(AbstractClipVFStrategy{T}, clip_range_vf)
+    clip_vf_strategy = _clip_vf_strategy(T, clip_range_vf)
     target_kl_strategy = convert(AbstractKLTargetStrategy{T}, target_kl)
-    lr = learning_rate isa Real ? T(learning_rate) : learning_rate
-    ent = ent_coef isa Real ? T(ent_coef) : ent_coef
+    lr = _maybe_convert(T, learning_rate)
+    ent = _maybe_convert(T, ent_coef)
+    clip = _maybe_convert(T, clip_range)
     return PPO{
         T, typeof(advantage_strategy), typeof(clip_vf_strategy), typeof(target_kl_strategy),
-        typeof(lr), typeof(ent),
+        typeof(lr), typeof(ent), typeof(clip),
     }(
         T(gamma),
         T(gae_lambda),
-        T(clip_range),
+        clip,
         ent,
         T(vf_coef),
         T(max_grad_norm),
@@ -151,6 +156,18 @@ function PPO(;
         optimizer,
     )
 end
+
+# The float type of a hyperparameter that is a number or a schedule
+_float_type(x::Real) = typeof(float(x))
+_float_type(_) = Float32
+
+# Value function clipping: off for `nothing`, else with a number or a schedule
+_clip_vf_strategy(::Type{T}, x::Union{Nothing, Real}) where {T} = convert(AbstractClipVFStrategy{T}, x)
+_clip_vf_strategy(::Type{T}, schedule) where {T} = ClipVF{T}(schedule)
+
+# A number converted to `T`; a schedule unchanged
+_maybe_convert(::Type{T}, x::Real) where {T} = T(x)
+_maybe_convert(::Type, schedule) = schedule
 
 """
     learning_rate(alg, progress, stats = nothing)
@@ -172,6 +189,26 @@ taken), in the algorithm's float type. A schedule gets the training `stats`, see
 """
 function entropy_coefficient(alg::PPO{T}, progress::Real, stats = nothing) where {T}
     return T(schedule_value(alg.ent_coef, progress, stats))
+end
+
+"""
+    loss_parameters(alg::PPO, progress, stats = nothing) -> NamedTuple
+
+The scheduled values that the PPO loss uses at training progress `progress`, in the
+algorithm's float type: `ent_coef`, `clip_range` and, when the value function is clipped,
+`clip_range_vf`. A schedule gets the training `stats`, see [`AbstractSchedule`](@ref).
+"""
+function loss_parameters(alg::PPO{T}, progress::Real, stats = nothing) where {T}
+    return (;
+        ent_coef = entropy_coefficient(alg, progress, stats),
+        clip_range = T(schedule_value(alg.clip_range, progress, stats)),
+        _clip_range_vf_parameter(alg.clip_vf_strategy, progress, stats)...,
+    )
+end
+
+_clip_range_vf_parameter(::NoClipVF, progress, stats) = (;)
+function _clip_range_vf_parameter(strategy::ClipVF{T}, progress, stats) where {T}
+    return (; clip_range_vf = T(schedule_value(strategy.value, progress, stats)))
 end
 
 make_optimizer(alg::PPO) = make_optimizer(alg.optimizer, alg)
@@ -243,17 +280,17 @@ function maybe_normalize_batch_data(batch_data, strategy::AbstractAdvantageStrat
     )
 end
 
-function maybe_clip_range(old_values, values, ::NoClipVF)
+function maybe_clip_range(old_values, values, ::NoClipVF, value = nothing)
     return values
 end
-function maybe_clip_range(old_values, values, strategy::ClipVF)
-    return clip_range(old_values, values, strategy.value)
+function maybe_clip_range(old_values, values, strategy::ClipVF, value = strategy.value)
+    return clip_range(old_values, values, value)
 end
 
-# The PPO loss on a minibatch. `ent_coef` is the entropy coefficient at the current
-# training progress.
+# The PPO loss on a minibatch. `params` holds the scheduled values at the current training
+# progress, see `loss_parameters`.
 function (alg::PPO{T})(
-        layer::AbstractActorCriticModel, ps, st, batch_data, ent_coef = entropy_coefficient(alg, 0),
+        layer::AbstractActorCriticModel, ps, st, batch_data, params = loss_parameters(alg, 0),
     ) where {T}
     observations = batch_data[1]
     actions = batch_data[2]
@@ -263,16 +300,16 @@ function (alg::PPO{T})(
     old_values = batch_data[6]
 
     values, log_probs, entropy, st = evaluate_actions(layer, observations, actions, ps, st)
-    values = maybe_clip_range(old_values, values, alg.clip_vf_strategy)
+    values = maybe_clip_range(old_values, values, alg.clip_vf_strategy, get(params, :clip_range_vf, nothing))
 
     log_ratio = log_probs - old_logprobs
     r = exp.(log_ratio)
-    ratio_clipped = clamp.(r, 1 - alg.clip_range, 1 + alg.clip_range)
+    ratio_clipped = clamp.(r, 1 - params.clip_range, 1 + params.clip_range)
     p_loss = -mean(min.(r .* advantages, ratio_clipped .* advantages))
     ent_loss = -mean(entropy)
 
     v_loss = mean((values .- returns) .^ 2)
-    loss = p_loss + ent_coef * ent_loss + alg.vf_coef * v_loss
+    loss = p_loss + params.ent_coef * ent_loss + alg.vf_coef * v_loss
 
     # Calculate statistics
     clip_fraction = mean(r .!= ratio_clipped)
