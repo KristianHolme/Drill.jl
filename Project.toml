@@ -1,6 +1,6 @@
 name = "Drill"
 uuid = "49b37b9d-a8e6-4364-9144-4677bcb8a7f0"
-version = "0.1.0"
+version = "0.1.1"
 authors = ["Kristian Holme <holme.kristian@gmail.com>"]
 
 [deps]

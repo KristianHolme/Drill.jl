@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.1] - 2026-11-29
+
+### Added
+
+- `FixedEntropyCoefficient(coef)` for SAC accepts an `AbstractSchedule` or a function of training progress; the value is updated before the gradient updates of each collection step. [#128](https://github.com/KristianHolme/Drill.jl/pull/128)
+- `PPO(clip_range = ...)` and `PPO(clip_range_vf = ...)` accept an `AbstractSchedule` or a function of training progress. [#127](https://github.com/KristianHolme/Drill.jl/pull/127)
+  The values are logged as `train/clip_range` and `train/clip_range_vf` and recorded in `cache.stats[:clip_ranges]` and `cache.stats[:clip_ranges_vf]`.
+- `loss_parameters(alg::PPO, progress, stats = nothing)` returns the scheduled values the PPO loss uses. [#127](https://github.com/KristianHolme/Drill.jl/pull/127)
+- `ppo_update` takes the `loss_parameters` values as an optional last argument. [#127](https://github.com/KristianHolme/Drill.jl/pull/127)
+- `AdaptiveSchedule(f, initial)`, a schedule called as `f(p, stats)` during training with the recorded training metrics `cache.stats`, so any scheduled value can adapt to for example the loss or the approximate KL divergence. [#126](https://github.com/KristianHolme/Drill.jl/pull/126)
+- Custom `AbstractSchedule` subtypes can define `s(p, stats)` to read the training metrics; the default returns `s(p)`. [#126](https://github.com/KristianHolme/Drill.jl/pull/126)
+- `learning_rate` and `entropy_coefficient` take an optional `stats` argument. [#126](https://github.com/KristianHolme/Drill.jl/pull/126)
+- `latest_stat` also accepts a stats `Dict`. [#126](https://github.com/KristianHolme/Drill.jl/pull/126)
+- `PPO(ent_coef = ...)` accepts an `AbstractSchedule` or a function of training progress, like `learning_rate`. [#125](https://github.com/KristianHolme/Drill.jl/pull/125)
+  The current value is logged as `train/entropy_coefficient` and recorded in `cache.stats[:entropy_coefficients]`.
+
 ## [0.1.0] - 2026-11-28
 
 ### Breaking
