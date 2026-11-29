@@ -36,7 +36,7 @@ export train_step!
 export AbstractAdvantageStrategy, NormalizeAdvantages, RawAdvantages
 export AbstractClipVFStrategy, ClipVF, NoClipVF
 export AbstractKLTargetStrategy, KLTarget, NoKLTarget
-export normalize_advantage, clip_range_vf, target_kl
+export normalize_advantage, clip_range_vf, target_kl, loss_parameters
 export action_adapter, has_twin_critics, has_target_networks, has_entropy_tuning,
     uses_replay, critic_type
 export AbstractLearner, PPOLearner, SACLearner, init_learner, ppo_update, sac_update,

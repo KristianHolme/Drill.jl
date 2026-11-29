@@ -10,6 +10,19 @@ using .TestSetup
 
 const learning_rate = Drill.Algorithms.learning_rate
 
+# A training logger that keeps every metrics dict it is given
+struct MetricsLogger <: Drill.AbstractTrainingLogger
+    metrics::Vector{Dict{String, Any}}
+end
+MetricsLogger() = MetricsLogger(Dict{String, Any}[])
+Drill.set_step!(::MetricsLogger, ::Integer) = nothing
+Drill.increment_step!(::MetricsLogger, ::Integer) = nothing
+Drill.log_scalar!(::MetricsLogger, ::AbstractString, ::Real) = nothing
+Drill.log_metrics!(lg::MetricsLogger, kv::AbstractDict{<:AbstractString, <:Any}) = (push!(lg.metrics, Dict{String, Any}(kv)); nothing)
+Drill.log_hparams!(::MetricsLogger, ::AbstractDict{<:AbstractString, <:Any}, ::AbstractVector{<:AbstractString}) = nothing
+Drill.flush!(::MetricsLogger) = nothing
+Drill.close!(::MetricsLogger) = nothing
+
 # The learning rates stored in the optimizer leaves of a learner
 etas!(out, leaf::Drill.Algorithms.Optimisers.Leaf) = push!(out, Float32(leaf.rule.eta))
 etas!(out, x::Union{Tuple, NamedTuple}) = (foreach(y -> etas!(out, y), x); out)
@@ -71,6 +84,14 @@ end
     @test Drill.entropy_coefficient(PPO(; ent_coef = p -> 1 - p), 0.25) === 0.75f0
     @test Drill.entropy_coefficient(PPO(; ent_coef = 0.01), 0.5) === 0.01
 
+    ppo = PPO(; clip_range = LinearSchedule(0.2, 0), ent_coef = 0.01f0)
+    @test ppo isa PPO{Float32}
+    @test loss_parameters(ppo, 0.5) === (; ent_coef = 0.01f0, clip_range = 0.1f0)
+    ppo = PPO(; clip_range_vf = CosineSchedule(0.2f0, 0))
+    @test clip_range_vf(ppo) isa CosineSchedule
+    @test loss_parameters(ppo, 1) === (; ent_coef = 0.0f0, clip_range = 0.2f0, clip_range_vf = 0.0f0)
+    @test loss_parameters(PPO(; clip_range_vf = 0.3), 0.5).clip_range_vf === 0.3
+
     sac = SAC(; learning_rate = CosineSchedule(1.0f-3, 0))
     @test learning_rate(sac, 1) === 0.0f0
     @test Drill.make_optimizer(sac).eta === 1.0f-3
@@ -117,21 +138,38 @@ end
     @test Drill.parameters(cache) == ps
 end
 
-@testset "PPO follows the entropy coefficient schedule" begin
+@testset "PPO follows the loss parameter schedules" begin
     env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
     model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
-    alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1, ent_coef = LinearSchedule(0.04f0, 0))
+    alg = PPO(;
+        n_steps = 8, batch_size = 16, epochs = 1, ent_coef = LinearSchedule(0.04f0, 0),
+        clip_range = LinearSchedule(0.4f0, 0.0f0), clip_range_vf = LinearSchedule(0.8f0, 0.0f0),
+    )
+    logger = MetricsLogger()
     cache = init(
         RLProblem(env, model), alg;
-        max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+        max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(), logger,
     )
     solve!(cache)
-    # The coefficient is set after each rollout, at progress 1/4, 2/4, 3/4 and 1
+    # The values are set after each rollout, at progress 1/4, 2/4, 3/4 and 1
     @test cache.stats[:entropy_coefficients] ≈ Float32[0.03, 0.02, 0.01, 0]
+    @test cache.stats[:clip_ranges] ≈ Float32[0.3, 0.2, 0.1, 0]
+    @test cache.stats[:clip_ranges_vf] ≈ Float32[0.6, 0.4, 0.2, 0]
+    @test [d["train/clip_range"] for d in logger.metrics] ≈ Float32[0.3, 0.2, 0.1, 0]
+    @test all(d -> haskey(d, "train/clip_range_vf") && haskey(d, "train/entropy_coefficient"), logger.metrics)
 
-    # The loss uses the given coefficient
+    # Without value clipping there is no clip_range_vf
     cache = init(
         RLProblem(env, model), PPO(; n_steps = 8, batch_size = 16, epochs = 1);
+        max_steps = 16, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
+    solve!(cache)
+    @test !haskey(cache.stats, :clip_ranges_vf)
+    @test cache.stats[:clip_ranges] == [0.2f0]
+
+    # The loss uses the given values
+    cache = init(
+        RLProblem(env, model), PPO(; n_steps = 8, batch_size = 16, epochs = 1, clip_range_vf = 0.2f0);
         max_steps = 16, verbosity = 0, rng = Random.Xoshiro(1),
     )
     Drill.collect_rollout!(cache.buffer, cache, cache.alg, env)
@@ -141,9 +179,21 @@ end
         b.observations, Drill.prepare_training_actions(b.actions, action_space(b)),
         b.advantages, b.returns, b.logprobs, b.values,
     )
-    _, m0 = ppo_update(cache.alg, cache.model, deepcopy(cache.learner), batch, AutoZygote(), 0.0f0)
-    _, m1 = ppo_update(cache.alg, cache.model, deepcopy(cache.learner), batch, AutoZygote(), 0.5f0)
-    @test m1.loss ≈ m0.loss + 0.5f0 * m0.entropy_loss
+    update(batch; params...) = last(
+        ppo_update(
+            cache.alg, cache.model, deepcopy(cache.learner), batch, AutoZygote(),
+            (; ent_coef = 0.0f0, clip_range = 0.2f0, clip_range_vf = 0.2f0, params...),
+        ),
+    )
+    m0 = update(batch)
+    @test update(batch; ent_coef = 0.5f0).loss ≈ m0.loss + 0.5f0 * m0.entropy_loss
+    # Old log-probabilities 0.1 above the new ones give a ratio of about 0.9
+    shifted = (batch[1:4]..., batch[5] .+ 0.1f0, batch[6])
+    @test update(shifted; clip_range = 0.2f0).clip_fraction == 0
+    @test update(shifted; clip_range = 0.05f0).clip_fraction == 1
+    # Old values far from the new ones: a small range keeps the values near the old ones
+    shifted = (batch[1:5]..., batch[6] .+ 10.0f0)
+    @test update(shifted; clip_range_vf = 0.01f0).value_loss != update(shifted; clip_range_vf = 100.0f0).value_loss
 end
 
 @testset "adaptive schedules read the training stats" begin

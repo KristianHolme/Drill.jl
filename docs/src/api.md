@@ -46,6 +46,7 @@ RLProblem
 PPO
 SAC
 FixedEntropyCoefficient
+loss_parameters
 ```
 
 ### Schedules
