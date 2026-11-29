@@ -1,3 +1,8 @@
+"""
+    latest_stat(cache, key, default = nothing)
+
+The last value recorded in `cache.stats[key]`, or `default` if there is none yet.
+"""
 function latest_stat(cache::RLCache, key::Symbol, default = nothing)
     values = get(cache.stats, key, nothing)
     if values === nothing || isempty(values)

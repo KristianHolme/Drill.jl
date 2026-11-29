@@ -75,9 +75,9 @@ sac = SAC(ent_coef = AutoEntropyCoefficient())
 
 ## Schedules
 
-`learning_rate`, and the PPO `ent_coef`, take a number or a schedule. A schedule is a function of the training
-progress `p`, the fraction of `max_steps` taken so far, from 0 at the start to 1 at the
-end. The learning rate is updated after each rollout for PPO and after each collection
+`learning_rate`, and the PPO `ent_coef`, take a number or a schedule. A schedule is a
+function of the training progress `p`, the fraction of `max_steps` taken so far, from 0 at
+the start to 1 at the end. The learning rate is updated after each rollout for PPO and after each collection
 step for SAC, before the gradient updates. The PPO entropy coefficient is updated after
 each rollout.
 
@@ -91,11 +91,32 @@ ppo = PPO(; ent_coef = LinearSchedule(1f-2, 0f0))            # entropy bonus dec
 
 The current learning rate is logged as `train/learning_rate` and recorded in
 `cache.stats[:learning_rates]`. The PPO entropy coefficient is logged as
-`train/entropy_coefficient` and recorded in `cache.stats[:entropy_coefficients]`. With UnicodePlots loaded, a schedule shows as a plot in
-the REPL, and `lineplot(schedule)` returns the plot:
+`train/entropy_coefficient` and recorded in `cache.stats[:entropy_coefficients]`. With
+UnicodePlots loaded, a schedule shows as a plot in the REPL, and `lineplot(schedule)`
+returns the plot:
 
 ```julia
 julia> using UnicodePlots
 
 julia> CosineSchedule(1f-3, 0f0)
 ```
+
+### Adaptive schedules
+
+An [`AdaptiveSchedule`](@ref) reads the training state. It is called as `f(p, cache)`, so
+it can use the metrics in `cache.stats`, for example with `latest_stat`. The second
+argument is the value before training starts, when there is no cache yet:
+
+```julia
+# Lower the PPO learning rate while the approximate KL divergence is high
+lr = AdaptiveSchedule(3f-4) do p, cache
+    kl = latest_stat(cache, :approx_kl_divs, 0f0)
+    return kl > 0.02f0 ? 1f-4 : 3f-4
+end
+ppo = PPO(; learning_rate = lr)
+```
+
+The schedule sees the stats recorded before the value is taken. For PPO, that is after the
+rollout and before the gradient updates: `cache.stats` holds the metrics of the previous
+update and the `fps` of the current rollout. For SAC, it is before the gradient updates of
+each collection step.

@@ -75,7 +75,9 @@ function make_optimizer(optimizer_type::Type{<:Optimisers.AbstractRule}, alg::Un
     return optimizer_type(learning_rate(alg, 0))
 end
 
-learning_rate(alg::SAC{T}, progress::Real) where {T} = T(schedule_value(alg.learning_rate, progress))
+function learning_rate(alg::SAC{T}, progress::Real, cache = nothing) where {T}
+    return T(schedule_value(alg.learning_rate, progress, cache))
+end
 
 make_optimizer(alg::SAC) = make_optimizer(alg.optimizer, alg)
 

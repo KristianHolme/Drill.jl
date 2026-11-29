@@ -43,7 +43,7 @@ function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
     _record_stat!(cache, :fps, Float32(fps))
     lr = update_learning_rate!(cache, alg)
     _record_stat!(cache, :learning_rates, lr)
-    ent_coef = entropy_coefficient(alg, training_progress(cache))
+    ent_coef = entropy_coefficient(alg, training_progress(cache), cache)
     _record_stat!(cache, :entropy_coefficients, ent_coef)
 
     if !_callbacks_continue(cache.callbacks, on_rollout_end, cache)

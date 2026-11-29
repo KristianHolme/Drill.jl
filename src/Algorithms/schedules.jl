@@ -5,11 +5,18 @@ A hyperparameter value that changes during training. A schedule `s` is called as
 with the training progress `p`, the fraction of `max_steps` taken so far: 0 at the start,
 1 at the end. Any function `p -> value` can be used in place of a schedule.
 
+During training, Drill calls `s(p, cache)` with the `RLCache`. The default method returns
+`s(p)`; a subtype that defines `s(p, cache)` can read the training state. `s(p)` is still
+used before training starts, when there is no cache yet.
+
 Load UnicodePlots to show schedules as a plot in the REPL.
 
-See [`LinearSchedule`](@ref), [`CosineSchedule`](@ref), [`ExponentialSchedule`](@ref).
+See [`LinearSchedule`](@ref), [`CosineSchedule`](@ref), [`ExponentialSchedule`](@ref),
+[`AdaptiveSchedule`](@ref).
 """
 abstract type AbstractSchedule end
+
+(s::AbstractSchedule)(p::Real, cache) = s(p)
 
 """
     LinearSchedule(initial, final)
@@ -61,13 +68,41 @@ end
 (s::ExponentialSchedule)(p::Real) = s.initial * (s.final / s.initial)^p
 
 """
-    schedule_value(x, p)
+    AdaptiveSchedule(f, initial)
 
-The value of `x` at training progress `p`: `x` itself for a number, `x(p)` for a schedule
-or function.
+A schedule that reads the training state. During training it is called as `f(p, cache)`
+with the training progress `p` and the `RLCache`, so it can use for example
+`cache.stats` or [`latest_stat`](@ref). `initial` is the value before training starts,
+when there is no cache: it sets the learning rate of the new optimizer, and `s(p)` returns
+it.
+
+```julia
+# Halve the PPO learning rate while the last update's approximate KL divergence is high
+lr = AdaptiveSchedule(3.0f-4) do p, cache
+    kl = latest_stat(cache, :approx_kl_divs, 0.0f0)
+    return kl > 0.02f0 ? 1.5f-4 : 3.0f-4
+end
+PPO(; learning_rate = lr)
+```
 """
-schedule_value(x::Real, p::Real) = x
-schedule_value(f, p::Real) = f(p)
+struct AdaptiveSchedule{F, T <: AbstractFloat} <: AbstractSchedule
+    f::F
+    initial::T
+end
+AdaptiveSchedule(f, initial::Real) = AdaptiveSchedule(f, float(initial))
+
+(s::AdaptiveSchedule)(p::Real) = s.initial
+(s::AdaptiveSchedule)(p::Real, cache) = s.f(p, cache)
+
+"""
+    schedule_value(x, p, cache = nothing)
+
+The value of `x` at training progress `p`: `x` itself for a number, `x(p)` for a function,
+and `x(p, cache)` for an [`AbstractSchedule`](@ref) (`x(p)` when `cache` is `nothing`).
+"""
+schedule_value(x::Real, p::Real, cache = nothing) = x
+schedule_value(s::AbstractSchedule, p::Real, cache = nothing) = isnothing(cache) ? s(p) : s(p, cache)
+schedule_value(f, p::Real, cache = nothing) = f(p)
 
 """
     is_constant(x)
@@ -83,6 +118,14 @@ function Base.show(io::IO, s::Union{LinearSchedule, CosineSchedule, ExponentialS
     print(io, _schedule_name(s), "(", s.initial, ", ", s.final, ")")
     return nothing
 end
+
+function Base.show(io::IO, s::AdaptiveSchedule)
+    print(io, "AdaptiveSchedule(", s.f, ", ", s.initial, ")")
+    return nothing
+end
+
+# The values depend on the training state, so there is no plot
+Base.show(io::IO, ::MIME"text/plain", s::AdaptiveSchedule) = show(io, s)
 
 function Base.show(io::IO, ::MIME"text/plain", s::AbstractSchedule)
     ext = Base.get_extension(parentmodule(@__MODULE__), :Drill_UnicodePlotsExt)

@@ -1,6 +1,6 @@
 module Drill_UnicodePlotsExt
 
-using Drill: Drill, AbstractSchedule
+using Drill: Drill, AbstractSchedule, AdaptiveSchedule
 using UnicodePlots: UnicodePlots
 import UnicodePlots: lineplot
 
@@ -21,6 +21,10 @@ function lineplot(s::AbstractSchedule; n::Integer = 101, kwargs...)
         title = sprint(show, s), xlabel = "progress", xlim = (0, 1), ylim,
         width = 40, height = 8, kwargs...,
     )
+end
+
+function lineplot(s::AdaptiveSchedule; kwargs...)
+    throw(ArgumentError("cannot plot $s: its values depend on the training state"))
 end
 
 function show_schedule_plot(io::IO, s::AbstractSchedule)

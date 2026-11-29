@@ -44,7 +44,7 @@ export AbstractLearner, PPOLearner, SACLearner, init_learner, ppo_update, sac_up
 export value_and_gradient, global_norm, clip_by_global_norm!, polyak!
 export parameters, states, with_states, set_learning_rate, adjust_learning_rate!,
     entropy_coefficient
-export AbstractSchedule, LinearSchedule, CosineSchedule, ExponentialSchedule
+export AbstractSchedule, LinearSchedule, CosineSchedule, ExponentialSchedule, AdaptiveSchedule
 export select_actor_parameters, select_critic_parameters, select_actor_states,
     select_critic_states, merge_actor_critic_parameters, merge_actor_critic_states,
     project_namedtuple

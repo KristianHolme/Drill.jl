@@ -153,20 +153,25 @@ function PPO(;
 end
 
 """
-    learning_rate(alg, progress)
+    learning_rate(alg, progress, cache = nothing)
 
 The learning rate of `alg` at training progress `progress` (fraction of `max_steps` taken),
-in the algorithm's float type.
+in the algorithm's float type. A schedule gets `cache`, see [`AbstractSchedule`](@ref).
 """
-learning_rate(alg::PPO{T}, progress::Real) where {T} = T(schedule_value(alg.learning_rate, progress))
+function learning_rate(alg::PPO{T}, progress::Real, cache = nothing) where {T}
+    return T(schedule_value(alg.learning_rate, progress, cache))
+end
 
 """
-    entropy_coefficient(alg::PPO, progress)
+    entropy_coefficient(alg::PPO, progress, cache = nothing)
 
 The entropy coefficient of `alg` at training progress `progress` (fraction of `max_steps`
-taken), in the algorithm's float type.
+taken), in the algorithm's float type. A schedule gets `cache`, see
+[`AbstractSchedule`](@ref).
 """
-entropy_coefficient(alg::PPO{T}, progress::Real) where {T} = T(schedule_value(alg.ent_coef, progress))
+function entropy_coefficient(alg::PPO{T}, progress::Real, cache = nothing) where {T}
+    return T(schedule_value(alg.ent_coef, progress, cache))
+end
 
 make_optimizer(alg::PPO) = make_optimizer(alg.optimizer, alg)
 
