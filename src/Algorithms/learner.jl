@@ -114,20 +114,21 @@ function adjust_learning_rate!(learner::PPOLearner, eta::Real)
 end
 
 """
-    ppo_update(alg::PPO, model, learner::PPOLearner, batch, ad) -> (learner, metrics)
+    ppo_update(alg::PPO, model, learner::PPOLearner, batch, ad,
+        ent_coef = entropy_coefficient(alg, 0)) -> (learner, metrics)
 
 One PPO gradient step on a minibatch. The returned learner may share memory with
 `learner`, which must not be used afterwards ; `batch = (observations, actions, advantages,
 returns, old_logprobs, old_values)`: advantage normalization, loss, gradient, global norm
-clipping and optimizer step.
+clipping and optimizer step. `ent_coef` is the entropy coefficient to use in the loss.
 """
-function ppo_update(alg::PPO, model, learner::PPOLearner, batch, ad)
+function ppo_update(alg::PPO, model, learner::PPOLearner, batch, ad, ent_coef = entropy_coefficient(alg, 0))
     observations, actions, advantages, returns, old_logprobs, old_values = batch
     data = (
         observations, actions, maybe_normalize(advantages, alg.advantage_strategy),
         returns, old_logprobs, old_values,
     )
-    loss, (new_st, stats), grads = value_and_gradient(ad, _ppo_loss, learner.ps, alg, model, learner.st, data)
+    loss, (new_st, stats), grads = value_and_gradient(ad, _ppo_loss, learner.ps, alg, model, learner.st, data, ent_coef)
     grad_norm = global_norm(grads)
     clip_by_global_norm!(grads, alg.max_grad_norm, grad_norm)
     opt_state, ps = Optimisers.update!(learner.opt_state, learner.ps, grads)
@@ -143,8 +144,8 @@ function ppo_update(alg::PPO, model, learner::PPOLearner, batch, ad)
     return PPOLearner(ps, new_st, opt_state), metrics
 end
 
-function _ppo_loss(ps, alg, model, st, data)
-    loss, new_st, stats = alg(model, ps, st, data)
+function _ppo_loss(ps, alg, model, st, data, ent_coef)
+    loss, new_st, stats = alg(model, ps, st, data, ent_coef)
     return loss, (new_st, stats)
 end
 

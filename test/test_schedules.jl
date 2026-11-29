@@ -3,6 +3,8 @@ using Drill
 using DrillInterface
 using Random
 using UnicodePlots: UnicodePlots
+using Lux: AutoZygote
+using Zygote
 include("setup.jl")
 using .TestSetup
 
@@ -49,6 +51,12 @@ end
     @test Drill.make_optimizer(ppo).eta === 1.0f-3
     @test learning_rate(PPO(; learning_rate = p -> 1 - p), 0.25) === 0.75f0
 
+    ppo = PPO(; ent_coef = LinearSchedule(0.02, 0))
+    @test ppo isa PPO{Float32}
+    @test Drill.entropy_coefficient(ppo, 0.5) === 0.01f0
+    @test Drill.entropy_coefficient(PPO(; ent_coef = p -> 1 - p), 0.25) === 0.75f0
+    @test Drill.entropy_coefficient(PPO(; ent_coef = 0.01), 0.5) === 0.01
+
     sac = SAC(; learning_rate = CosineSchedule(1.0f-3, 0))
     @test learning_rate(sac, 1) === 0.0f0
     @test Drill.make_optimizer(sac).eta === 1.0f-3
@@ -93,6 +101,35 @@ end
     step!(cache)
     @test cache.gradient_updates > 0
     @test Drill.parameters(cache) == ps
+end
+
+@testset "PPO follows the entropy coefficient schedule" begin
+    env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
+    alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1, ent_coef = LinearSchedule(0.04f0, 0))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
+    solve!(cache)
+    # The coefficient is set after each rollout, at progress 1/4, 2/4, 3/4 and 1
+    @test cache.stats[:entropy_coefficients] ≈ Float32[0.03, 0.02, 0.01, 0]
+
+    # The loss uses the given coefficient
+    cache = init(
+        RLProblem(env, model), PPO(; n_steps = 8, batch_size = 16, epochs = 1);
+        max_steps = 16, verbosity = 0, rng = Random.Xoshiro(1),
+    )
+    Drill.collect_rollout!(cache.buffer, cache, cache.alg, env)
+    Drill.prepare_rollout!(cache.buffer, cache.alg)
+    b = cache.buffer
+    batch = (
+        b.observations, Drill.prepare_training_actions(b.actions, action_space(b)),
+        b.advantages, b.returns, b.logprobs, b.values,
+    )
+    _, m0 = ppo_update(cache.alg, cache.model, deepcopy(cache.learner), batch, AutoZygote(), 0.0f0)
+    _, m1 = ppo_update(cache.alg, cache.model, deepcopy(cache.learner), batch, AutoZygote(), 0.5f0)
+    @test m1.loss ≈ m0.loss + 0.5f0 * m0.entropy_loss
 end
 
 @testset "constant learning rate leaves the optimizer alone" begin

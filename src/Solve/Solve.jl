@@ -61,7 +61,8 @@ export save_model_params_and_state, load_model_params_and_state!
 export current_device, canonicalize_device_batch, rollout_inference_state,
     deployment_inference_state, reactant_cache_entry_count
 export get_device, cpu_device
-export run_update, gradient_backend, requires_fixed_shapes, host_metrics, device_rng
+export run_update, gradient_backend, requires_fixed_shapes, host_metrics, device_rng,
+    device_number
 export rollout_action_values_kernel, rollout_predict_actions_kernel,
     rollout_predict_actions_deterministic_kernel, rollout_predict_actions_stochastic_kernel,
     rollout_predict_values_kernel

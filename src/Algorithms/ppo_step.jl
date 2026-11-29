@@ -7,7 +7,8 @@ import DrillInterface: action_space, number_of_envs
 
 import ..Solve: RLCache, collect_rollout!, prepare_rollout!, add_steps!, add_gradient_update!,
     _record_stat!, _mark_complete!, _callbacks_continue, update_training_progress!,
-    current_device, gradient_backend, host_metrics, requires_fixed_shapes, run_update
+    current_device, gradient_backend, host_metrics, requires_fixed_shapes, run_update,
+    device_number, training_progress
 import ..DrillLogging: increment_step!, log_metrics!, log_stats
 const _Drill = parentmodule(@__MODULE__)
 const on_rollout_start = _Drill.on_rollout_start
@@ -42,13 +43,15 @@ function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
     _record_stat!(cache, :fps, Float32(fps))
     lr = update_learning_rate!(cache, alg)
     _record_stat!(cache, :learning_rates, lr)
+    ent_coef = entropy_coefficient(alg, training_progress(cache))
+    _record_stat!(cache, :entropy_coefficients, ent_coef)
 
     if !_callbacks_continue(cache.callbacks, on_rollout_end, cache)
         cache.retcode = ReturnCode.Terminated
         return cache
     end
 
-    metrics, last_kl = @timeit cache.timer "update" _ppo_epochs!(cache, alg)
+    metrics, last_kl = @timeit cache.timer "update" _ppo_epochs!(cache, alg, ent_coef)
 
     explained_variance = _explained_variance(cache.buffer.values, cache.buffer.returns)
     _record_stat!(cache, :explained_variances, Float32(explained_variance))
@@ -57,6 +60,7 @@ function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
         "env/fps" => fps,
         "train/explained_variance" => explained_variance,
         "train/learning_rate" => lr,
+        "train/entropy_coefficient" => ent_coef,
     )
     showvalues = Tuple{String, Any}[("explained_variance", explained_variance)]
     if isempty(metrics.loss)
@@ -93,7 +97,7 @@ function train_step!(cache::RLCache{<:Any, <:PPO}, alg::PPO)
         log_dict["train/std"] = mean(exp.(Array(ps.log_std)))
     end
     log_metrics!(cache.logger, log_dict)
-    push!(showvalues, ("fps", fps), ("learning_rate", lr))
+    push!(showvalues, ("fps", fps), ("learning_rate", lr), ("entropy_coefficient", ent_coef))
 
     if !_callbacks_continue(cache.callbacks, on_update_end, cache)
         cache.retcode = ReturnCode.Terminated
@@ -111,10 +115,11 @@ function _explained_variance(values, returns)
     return iszero(var_y) ? NaN32 : 1 - var(values .- returns) / var_y
 end
 
-# The PPO epoch loop: one pure `ppo_update` per minibatch. Returns the per-minibatch
+# The PPO epoch loop: one pure `ppo_update` per minibatch with entropy coefficient
+# `ent_coef`. Returns the per-minibatch
 # metrics of the kept updates as host vectors, and the approximate KL divergence of the
 # last evaluated minibatch (`NaN32` if no minibatch ran).
-function _ppo_epochs!(cache::RLCache, alg::PPO)
+function _ppo_epochs!(cache::RLCache, alg::PPO, ent_coef)
     buffer = cache.buffer
     train_actions = prepare_training_actions(buffer.actions, action_space(buffer))
     dev = current_device(parameters(cache))
@@ -126,6 +131,7 @@ function _ppo_epochs!(cache::RLCache, alg::PPO)
         rng = cache.rng,
     )
     ad = gradient_backend(dev, cache.ad_type)
+    ent_coef = device_number(dev, ent_coef)
     kl_threshold = target_kl(alg)
     names = (:loss, :policy_loss, :value_loss, :entropy_loss, :approx_kl_div, :clip_fraction, :grad_norm)
     history = NamedTuple{names}(ntuple(_ -> Float32[], length(names)))
@@ -138,7 +144,7 @@ function _ppo_epochs!(cache::RLCache, alg::PPO)
         stop = false
         for batch in dev(data_loader)
             isnothing(backup) || _copy_learner_state!(backup, learner)
-            learner, metrics = run_update(dev, cache, ppo_update, alg, cache.model, learner, batch, ad)
+            learner, metrics = run_update(dev, cache, ppo_update, alg, cache.model, learner, batch, ad, ent_coef)
             metrics = host_metrics(metrics)
             isfinite(metrics.loss) || error("PPO loss is not finite (epoch $epoch): $(metrics.loss)")
             last_kl = Float32(metrics.approx_kl_div)
