@@ -73,22 +73,25 @@ sac = SAC(ent_coef = AutoEntropyCoefficient())
 ```
 
 
-## Learning rate schedules
+## Schedules
 
-`learning_rate` takes a number or a schedule. A schedule is a function of the training
+`learning_rate`, and the PPO `ent_coef`, take a number or a schedule. A schedule is a function of the training
 progress `p`, the fraction of `max_steps` taken so far, from 0 at the start to 1 at the
 end. The learning rate is updated after each rollout for PPO and after each collection
-step for SAC, before the gradient updates.
+step for SAC, before the gradient updates. The PPO entropy coefficient is updated after
+each rollout.
 
 ```julia
 ppo = PPO(; learning_rate = LinearSchedule(3f-4, 0f0))       # linear decay to 0
 sac = SAC(; learning_rate = CosineSchedule(1f-3, 1f-5))      # cosine annealing
 ppo = PPO(; learning_rate = ExponentialSchedule(1f-3, 1f-5)) # geometric decay
 ppo = PPO(; learning_rate = p -> p < 0.1f0 ? 3f-5 : 3f-4)    # any function of p
+ppo = PPO(; ent_coef = LinearSchedule(1f-2, 0f0))            # entropy bonus decays to 0
 ```
 
-The current value is logged as `train/learning_rate` and recorded in
-`cache.stats[:learning_rates]`. With UnicodePlots loaded, a schedule shows as a plot in
+The current learning rate is logged as `train/learning_rate` and recorded in
+`cache.stats[:learning_rates]`. The PPO entropy coefficient is logged as
+`train/entropy_coefficient` and recorded in `cache.stats[:entropy_coefficients]`. With UnicodePlots loaded, a schedule shows as a plot in
 the REPL, and `lineplot(schedule)` returns the plot:
 
 ```julia

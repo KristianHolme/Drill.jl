@@ -53,6 +53,42 @@ end
     @test Drill.reactant_cache_entry_count(cache) == entries
 end
 
+@testset "Entropy coefficient schedule with Reactant device" begin
+    env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    Reactant.set_default_backend("cpu")
+    device = Lux.reactant_device()
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1, ent_coef = LinearSchedule(0.5f0, 0))
+    cache = init(RLProblem(env, layer), alg; max_steps = 64, verbosity = 0, rng = Random.Xoshiro(42), device)
+    cache.ad_type = AutoEnzyme()
+    step!(cache)
+    entries = Drill.reactant_cache_entry_count(cache)
+    step!(cache)
+    # Changing the coefficient does not recompile the update
+    @test Drill.reactant_cache_entry_count(cache) == entries
+    @test cache.stats[:entropy_coefficients] ≈ Float32[0.375, 0.25]
+
+    # The compiled update reads the given coefficient
+    b = cache.buffer
+    batch = (
+        b.observations, Drill.prepare_training_actions(b.actions, action_space(b)),
+        b.advantages, b.returns, b.logprobs, b.values,
+    )
+    ad = Drill.gradient_backend(device, AutoEnzyme())
+    metrics_for(c) = Drill.host_metrics(
+        last(
+            Drill.run_update(
+                device, cache, ppo_update, alg, cache.model, deepcopy(cache.learner), device(batch), ad,
+                Drill.device_number(device, c),
+            ),
+        ),
+    )
+    m0 = metrics_for(0.0f0)
+    m1 = metrics_for(0.5f0)
+    @test m1.loss ≈ m0.loss + 0.5f0 * m0.entropy_loss rtol = 1.0e-4
+    @test Drill.reactant_cache_entry_count(cache) == entries
+end
+
 @testset "PPO update parity: CPU vs compiled on Reactant" begin
     env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
     layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])

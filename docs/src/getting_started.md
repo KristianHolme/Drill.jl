@@ -50,15 +50,15 @@ sol = solve(prob, sac; max_steps = 500_000, verbosity = (; meter = 1, timer = 0)
 
 ### PPO
 
-| Parameter    | Default | Description         |
-| ------------ | ------- | ------------------- |
-| `gamma`      | 0.99    | Discount factor     |
-| `gae_lambda` | 0.95    | GAE lambda          |
-| `clip_range` | 0.2     | PPO clipping range  |
-| `ent_coef`   | 0.0     | Entropy coefficient |
-| `n_steps`    | 2048    | Steps per rollout   |
-| `batch_size` | 64      | Minibatch size      |
-| `epochs`     | 10      | Epochs per update   |
+| Parameter    | Default | Description                        |
+| ------------ | ------- | ---------------------------------- |
+| `gamma`      | 0.99    | Discount factor                    |
+| `gae_lambda` | 0.95    | GAE lambda                         |
+| `clip_range` | 0.2     | PPO clipping range                 |
+| `ent_coef`   | 0.0     | Entropy coefficient, or a schedule |
+| `n_steps`    | 2048    | Steps per rollout                  |
+| `batch_size` | 64      | Minibatch size                     |
+| `epochs`     | 10      | Epochs per update                  |
 
 ### SAC
 

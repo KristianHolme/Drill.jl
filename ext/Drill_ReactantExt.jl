@@ -10,7 +10,7 @@ using Drill: Drill, deployment_predict_actions_deterministic_kernel,
     rollout_predict_actions_stochastic_kernel, rollout_predict_values_kernel
 using Functors: fleaves
 using Lux: Lux
-using MLDataDevices: MLDataDevices, ReactantDevice
+using MLDataDevices: MLDataDevices, ReactantDevice, with_track_numbers
 using Reactant: Reactant, @compile
 
 const Enzyme = Reactant.Enzyme
@@ -237,6 +237,7 @@ struct ReactantGradient end
 Drill.gradient_backend(::ReactantDevice, ad) = ReactantGradient()
 Drill.requires_fixed_shapes(::ReactantDevice) = true
 Drill.device_rng(dev::ReactantDevice, rng) = Adapt.adapt(dev, rng)
+Drill.device_number(dev::ReactantDevice, x::Number) = with_track_numbers(dev, Number)(x)
 # Optimizer hyperparameters become device numbers, so compiled updates can carry them.
 function Drill.prepare_optimizer(dev::ReactantDevice, rule)
     return Lux.ReactantCompatibleOptimisers.make_reactant_compatible(rule, dev)

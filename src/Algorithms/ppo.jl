@@ -20,11 +20,12 @@ struct PPO{
         CVS <: AbstractClipVFStrategy{T},
         KLS <: AbstractKLTargetStrategy{T},
         LR,
+        EC,
     } <: OnPolicyAlgorithm
     gamma::T
     gae_lambda::T
     clip_range::T
-    ent_coef::T
+    ent_coef::EC
     vf_coef::T
     max_grad_norm::T
     advantage_strategy::AS
@@ -85,7 +86,8 @@ updates of size `batch_size`.
 - `gae_lambda = 0.95f0`: GAE lambda
 - `clip_range = 0.2f0`: clipping range of the policy ratio
 - `clip_range_vf = nothing`: clipping range of the value function, or `nothing` for no clipping
-- `ent_coef = 0.0f0`: entropy coefficient
+- `ent_coef = 0.0f0`: entropy coefficient, a number or an [`AbstractSchedule`](@ref) / function of
+  training progress
 - `vf_coef = 0.5f0`: value loss coefficient
 - `max_grad_norm = 0.5f0`: maximum global gradient norm
 - `target_kl = nothing`: stop the epoch loop when the approximate KL divergence exceeds
@@ -102,7 +104,7 @@ function PPO(;
         gae_lambda::Real = 0.95f0,
         clip_range::Real = 0.2f0,
         clip_range_vf = nothing,
-        ent_coef::Real = 0.0f0,
+        ent_coef = 0.0f0,
         vf_coef::Real = 0.5f0,
         max_grad_norm::Real = 0.5f0,
         target_kl = nothing,
@@ -117,7 +119,7 @@ function PPO(;
         typeof(float(gamma)),
         typeof(float(gae_lambda)),
         typeof(float(clip_range)),
-        typeof(float(ent_coef)),
+        ent_coef isa Real ? typeof(float(ent_coef)) : Float32,
         typeof(float(vf_coef)),
         typeof(float(max_grad_norm)),
         learning_rate isa Real ? typeof(float(learning_rate)) : Float32,
@@ -128,11 +130,15 @@ function PPO(;
     clip_vf_strategy = convert(AbstractClipVFStrategy{T}, clip_range_vf)
     target_kl_strategy = convert(AbstractKLTargetStrategy{T}, target_kl)
     lr = learning_rate isa Real ? T(learning_rate) : learning_rate
-    return PPO{T, typeof(advantage_strategy), typeof(clip_vf_strategy), typeof(target_kl_strategy), typeof(lr)}(
+    ent = ent_coef isa Real ? T(ent_coef) : ent_coef
+    return PPO{
+        T, typeof(advantage_strategy), typeof(clip_vf_strategy), typeof(target_kl_strategy),
+        typeof(lr), typeof(ent),
+    }(
         T(gamma),
         T(gae_lambda),
         T(clip_range),
-        T(ent_coef),
+        ent,
         T(vf_coef),
         T(max_grad_norm),
         advantage_strategy,
@@ -153,6 +159,14 @@ The learning rate of `alg` at training progress `progress` (fraction of `max_ste
 in the algorithm's float type.
 """
 learning_rate(alg::PPO{T}, progress::Real) where {T} = T(schedule_value(alg.learning_rate, progress))
+
+"""
+    entropy_coefficient(alg::PPO, progress)
+
+The entropy coefficient of `alg` at training progress `progress` (fraction of `max_steps`
+taken), in the algorithm's float type.
+"""
+entropy_coefficient(alg::PPO{T}, progress::Real) where {T} = T(schedule_value(alg.ent_coef, progress))
 
 make_optimizer(alg::PPO) = make_optimizer(alg.optimizer, alg)
 
@@ -230,7 +244,11 @@ function maybe_clip_range(old_values, values, strategy::ClipVF)
     return clip_range(old_values, values, strategy.value)
 end
 
-function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) where {T}
+# The PPO loss on a minibatch. `ent_coef` is the entropy coefficient at the current
+# training progress.
+function (alg::PPO{T})(
+        layer::AbstractActorCriticModel, ps, st, batch_data, ent_coef = entropy_coefficient(alg, 0),
+    ) where {T}
     observations = batch_data[1]
     actions = batch_data[2]
     advantages = batch_data[3]
@@ -248,7 +266,7 @@ function (alg::PPO{T})(layer::AbstractActorCriticModel, ps, st, batch_data) wher
     ent_loss = -mean(entropy)
 
     v_loss = mean((values .- returns) .^ 2)
-    loss = p_loss + alg.ent_coef * ent_loss + alg.vf_coef * v_loss
+    loss = p_loss + ent_coef * ent_loss + alg.vf_coef * v_loss
 
     # Calculate statistics
     clip_fraction = mean(r .!= ratio_clipped)

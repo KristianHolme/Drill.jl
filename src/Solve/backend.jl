@@ -42,3 +42,11 @@ The RNG used inside updates for parameters on `dev`: `rng` itself on the CPU, a 
 RNG seeded from it on a compiled backend.
 """
 device_rng(::AbstractDevice, rng) = rng
+
+"""
+    device_number(dev, x)
+
+The number `x` as an update argument for parameters on `dev`: `x` itself on the CPU, a
+device number on a compiled backend, so that a new value does not need a new compilation.
+"""
+device_number(::AbstractDevice, x::Number) = x
