@@ -6,7 +6,7 @@ import DrillInterface: action_space, number_of_envs
 
 import ..Solve: RLCache, collect_rollout!, add_steps!, add_gradient_update!,
     _record_stat!, _mark_complete!, _callbacks_continue, update_training_progress!,
-    latest_stat, gradient_backend, host_metrics, run_update
+    latest_stat, gradient_backend, host_metrics, run_update, training_progress
 import ..DrillLogging: increment_step!, log_metrics!, log_scalar!, log_stats, set_step!
 import ..Buffers: get_data_loader
 const _Drill = parentmodule(@__MODULE__)
@@ -52,6 +52,7 @@ function train_step!(cache::RLCache{<:Any, <:SAC}, alg::SAC)
 
     n_updates = get_gradient_steps(alg, alg.train_freq, n_envs)
     lr = update_learning_rate!(cache, alg)
+    _update_entropy_coefficient!(cache, alg.ent_coef)
     train_metrics = Dict{String, Any}()
     if length(cache.buffer) > 0 && n_updates > 0
         n_done = @timeit cache.timer "update" _sac_updates!(cache, alg, n_updates, lr)
@@ -79,6 +80,17 @@ function train_step!(cache::RLCache{<:Any, <:SAC}, alg::SAC)
     filter!(pair -> last(pair) !== nothing, showvalues)
     update_training_progress!(cache, n_steps * n_envs; showvalues)
     return _mark_complete!(cache)
+end
+
+# Set a scheduled fixed entropy coefficient in the learner, for the coming updates. The
+# value used is recorded per update in `cache.stats[:entropy_coefficients]`.
+_update_entropy_coefficient!(cache::RLCache, ::AbstractEntropyCoefficient) = nothing
+function _update_entropy_coefficient!(cache::RLCache, ent_coef::FixedEntropyCoefficient)
+    is_constant(ent_coef.coef) && return nothing
+    log_ent_coef = cache.learner.log_ent_coef.log_ent_coef
+    coef = schedule_value(ent_coef.coef, training_progress(cache), cache.stats)
+    copyto!(log_ent_coef, [log(eltype(log_ent_coef)(coef))])
+    return nothing
 end
 
 function _sac_updates!(cache::RLCache, alg::SAC, n_updates::Int, lr)

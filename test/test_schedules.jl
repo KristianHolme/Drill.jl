@@ -267,6 +267,44 @@ end
     @test learner_etas(cache.learner) == [0.0f0]
 end
 
+@testset "SAC follows the fixed entropy coefficient schedule" begin
+    @test FixedEntropyCoefficient(1) isa FixedEntropyCoefficient{Float64}
+    @test FixedEntropyCoefficient(0.1f0).coef === 0.1f0
+    s = LinearSchedule(0.2f0, 0.05f0)
+    @test FixedEntropyCoefficient(s).coef === s
+
+    env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    model = ContinuousActorCriticModel(
+        observation_space(env), action_space(env); hidden_dims = [8], critic_type = QCritic(),
+    )
+    alg = SAC(; start_steps = 4, batch_size = 4, ent_coef = FixedEntropyCoefficient(s))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 32, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
+    @test Drill.entropy_coefficient(cache.learner) ≈ 0.2f0
+    solve!(cache)
+    # Each collection step takes 2 of 32 steps; the value is set before its updates
+    coefs = cache.stats[:entropy_coefficients]
+    @test !isempty(coefs)
+    @test issorted(coefs; rev = true)
+    @test all(c -> any(k -> c ≈ s(k / 16), 1:16), coefs)
+    @test last(coefs) ≈ 0.05f0
+
+    # An adaptive schedule starts from its initial value and reads the stats
+    ent = AdaptiveSchedule((p, stats) -> haskey(stats, :critic_losses) ? 0.01f0 : 0.3f0, 0.5f0)
+    alg = SAC(; start_steps = 4, batch_size = 4, ent_coef = FixedEntropyCoefficient(ent))
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 32, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
+    @test Drill.entropy_coefficient(cache.learner) ≈ 0.5f0
+    solve!(cache)
+    coefs = cache.stats[:entropy_coefficients]
+    @test first(coefs) ≈ 0.3f0
+    @test last(coefs) ≈ 0.01f0
+end
+
 @testset "adjust_learning_rate! and set_learning_rate" begin
     env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
     model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])

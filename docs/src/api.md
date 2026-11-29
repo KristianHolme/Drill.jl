@@ -45,6 +45,7 @@ RLProblem
 ```@docs
 PPO
 SAC
+FixedEntropyCoefficient
 loss_parameters
 ```
 

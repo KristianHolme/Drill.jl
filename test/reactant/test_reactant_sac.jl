@@ -33,6 +33,22 @@ using .TestSetup
     @test Drill.reactant_cache_entry_count(cache) > 0
 end
 
+@testset "SAC fixed entropy coefficient schedule with Reactant device" begin
+    env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    Reactant.set_default_backend("cpu")
+    device = Lux.reactant_device()
+    layer = ContinuousActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16], critic_type = QCritic())
+    s = LinearSchedule(0.2f0, 0.05f0)
+    alg = SAC(; start_steps = 4, batch_size = 4, ent_coef = FixedEntropyCoefficient(s))
+    cache = init(RLProblem(env, layer), alg; max_steps = 32, verbosity = 0, rng = Random.Xoshiro(42), device)
+    cache.ad_type = AutoEnzyme()
+    solve!(cache)
+    coefs = cache.stats[:entropy_coefficients]
+    @test issorted(coefs; rev = true)
+    @test last(coefs) ≈ 0.05f0
+    @test Drill.entropy_coefficient(cache.learner) ≈ 0.05f0
+end
+
 @testset "SAC constructor builds learner on Reactant device without warning" begin
     continuous_env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
     continuous_obs_space = DrillInterface.observation_space(continuous_env)
