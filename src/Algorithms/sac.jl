@@ -28,7 +28,8 @@ Q-networks. Requires a continuous (`Box`) action space; see [`SACModel`](@ref).
 - `train_freq = 1`: steps per env collected between updates
 - `gradient_steps = 1`: gradient steps per update; `-1` uses `train_freq * n_envs`
 - `ent_coef = AutoEntropyCoefficient()`: an `AutoEntropyCoefficient` (tuned) or
-  `FixedEntropyCoefficient(coef)`
+  [`FixedEntropyCoefficient(coef)`](@ref FixedEntropyCoefficient), where `coef` may be a
+  schedule
 - `target_update_interval = 1`: gradient steps between target network updates
 - `optimizer = Optimisers.Adam`: optimizer rule type
 """
@@ -132,7 +133,7 @@ function SACModel(
 end
 
 function init_entropy_coefficient(entropy_coefficient::FixedEntropyCoefficient)
-    return (; log_ent_coef = [entropy_coefficient.coef |> log])
+    return (; log_ent_coef = [log(float(schedule_value(entropy_coefficient.coef, 0)))])
 end
 
 function init_entropy_coefficient(entropy_coefficient::AutoEntropyCoefficient)

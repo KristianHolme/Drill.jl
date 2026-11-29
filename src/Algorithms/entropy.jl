@@ -14,9 +14,17 @@ struct AutoEntropyTarget <: AbstractEntropyTarget end
 # ------------------------------------------------------------
 abstract type AbstractEntropyCoefficient end
 
-struct FixedEntropyCoefficient{T <: AbstractFloat} <: AbstractEntropyCoefficient
-    coef::T
+"""
+    FixedEntropyCoefficient(coef)
+
+A SAC entropy coefficient that is not tuned. `coef` is a number or an
+[`AbstractSchedule`](@ref) / function of training progress; a schedule is evaluated before
+the gradient updates of each collection step.
+"""
+struct FixedEntropyCoefficient{C} <: AbstractEntropyCoefficient
+    coef::C
 end
+FixedEntropyCoefficient(coef::Real) = FixedEntropyCoefficient{typeof(float(coef))}(float(coef))
 
 @kwdef struct AutoEntropyCoefficient{T <: AbstractFloat, E <: AbstractEntropyTarget} <: AbstractEntropyCoefficient
     target::E = AutoEntropyTarget()
