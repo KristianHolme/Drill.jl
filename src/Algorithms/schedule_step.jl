@@ -7,7 +7,7 @@ Evaluate the learning rate of `alg` at the current training progress and, when i
 schedule, set it in the optimizer states of `cache.learner`. Returns the learning rate.
 """
 function update_learning_rate!(cache::RLCache, alg::AbstractAlgorithm)
-    lr = learning_rate(alg, training_progress(cache), cache)
+    lr = learning_rate(alg, training_progress(cache), cache.stats)
     is_constant(alg.learning_rate) || adjust_learning_rate!(cache.learner, lr)
     return lr
 end

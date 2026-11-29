@@ -1,10 +1,14 @@
 """
+    latest_stat(stats, key, default = nothing)
     latest_stat(cache, key, default = nothing)
 
-The last value recorded in `cache.stats[key]`, or `default` if there is none yet.
+The last value recorded in `stats[key]` (or `cache.stats[key]`), or `default` if there is
+none yet.
 """
-function latest_stat(cache::RLCache, key::Symbol, default = nothing)
-    values = get(cache.stats, key, nothing)
+latest_stat(cache::RLCache, key::Symbol, default = nothing) = latest_stat(cache.stats, key, default)
+
+function latest_stat(stats::AbstractDict, key::Symbol, default = nothing)
+    values = get(stats, key, nothing)
     if values === nothing || isempty(values)
         return default
     end

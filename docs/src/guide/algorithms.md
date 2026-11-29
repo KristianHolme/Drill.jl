@@ -103,20 +103,22 @@ julia> CosineSchedule(1f-3, 0f0)
 
 ### Adaptive schedules
 
-An [`AdaptiveSchedule`](@ref) reads the training state. It is called as `f(p, cache)`, so
-it can use the metrics in `cache.stats`, for example with `latest_stat`. The second
-argument is the value before training starts, when there is no cache yet:
+An [`AdaptiveSchedule`](@ref) adapts to the training metrics. It is called as
+`f(p, stats)`, where `stats` is `cache.stats`: a `Dict` from metric names, such as
+`:losses`, `:approx_kl_divs` or `:clip_fractions` for PPO, to the vectors of their recorded
+values. `latest_stat` gives the last value of one. The second argument is the value before training starts, when
+there are no stats yet:
 
 ```julia
 # Lower the PPO learning rate while the approximate KL divergence is high
-lr = AdaptiveSchedule(3f-4) do p, cache
-    kl = latest_stat(cache, :approx_kl_divs, 0f0)
+lr = AdaptiveSchedule(3f-4) do p, stats
+    kl = latest_stat(stats, :approx_kl_divs, 0f0)
     return kl > 0.02f0 ? 1f-4 : 3f-4
 end
 ppo = PPO(; learning_rate = lr)
 ```
 
 The schedule sees the stats recorded before the value is taken. For PPO, that is after the
-rollout and before the gradient updates: `cache.stats` holds the metrics of the previous
-update and the `fps` of the current rollout. For SAC, it is before the gradient updates of
-each collection step.
+rollout and before the gradient updates: `stats` holds the metrics of the previous update
+and the `fps` of the current rollout. For SAC, it is before the gradient updates of each
+collection step. The values are logged like those of any schedule.
