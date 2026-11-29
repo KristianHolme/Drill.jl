@@ -42,6 +42,20 @@ end
     @test Drill.Algorithms.schedule_value(0.1, 0.7) == 0.1
     @test Drill.Algorithms.schedule_value(p -> 2p, 0.25) == 0.5
     @test sprint(show, s) == "LinearSchedule(0.001, 0.0)"
+
+    a = AdaptiveSchedule((p, stats) -> stats[:x][end] * p, 3)
+    @test a isa AdaptiveSchedule{<:Function, Float64}
+    @test a(0.5) == 3.0
+    stats = Dict{Symbol, Any}(:x => [1, 4])
+    @test a(0.5, stats) == 2
+    @test Drill.Algorithms.schedule_value(a, 0.5) == 3.0
+    @test Drill.Algorithms.schedule_value(a, 0.5, stats) == 2
+    @test Drill.Algorithms.schedule_value(s, 0.5, stats) ≈ 5.0f-4
+    @test Drill.Algorithms.schedule_value(p -> 2p, 0.25, stats) == 0.5
+    @test latest_stat(stats, :x) == 4
+    @test latest_stat(stats, :y, 0) == 0
+    @test startswith(sprint(show, MIME("text/plain"), a), "AdaptiveSchedule(")
+    @test_throws ArgumentError UnicodePlots.lineplot(a)
 end
 
 @testset "algorithms accept schedules" begin
@@ -130,6 +144,48 @@ end
     _, m0 = ppo_update(cache.alg, cache.model, deepcopy(cache.learner), batch, AutoZygote(), 0.0f0)
     _, m1 = ppo_update(cache.alg, cache.model, deepcopy(cache.learner), batch, AutoZygote(), 0.5f0)
     @test m1.loss ≈ m0.loss + 0.5f0 * m0.entropy_loss
+end
+
+@testset "adaptive schedules read the training stats" begin
+    env = BroadcastedParallelEnv([TrackingTargetEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    model = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [8])
+    seen = []
+    lr = AdaptiveSchedule(1.0f-3) do p, stats
+        push!(seen, (p, stats))
+        # A larger rate once there is a previous update to read
+        return latest_stat(stats, :losses) === nothing ? 1.0f-3 : 2.0f-3
+    end
+    # The learning rate of this rollout is recorded before the entropy coefficient is taken
+    ent = AdaptiveSchedule((p, stats) -> 0.025f0 * length(stats[:learning_rates]), 0.5f0)
+    alg = PPO(; n_steps = 8, batch_size = 16, epochs = 1, learning_rate = lr, ent_coef = ent)
+    @test learning_rate(alg, 0.5) === 1.0f-3
+    @test Drill.entropy_coefficient(alg, 0.5) === 0.5f0
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 64, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
+    @test learner_etas(cache.learner) == [1.0f-3]
+    solve!(cache)
+    @test first.(seen) == [0.25, 0.5, 0.75, 1]
+    @test all(s -> s === cache.stats, last.(seen))
+    @test cache.stats[:learning_rates] == Float32[1.0f-3, 2.0f-3, 2.0f-3, 2.0f-3]
+    @test learner_etas(cache.learner) == [2.0f-3]
+    @test cache.stats[:entropy_coefficients] ≈ Float32[0.025, 0.05, 0.075, 0.1]
+
+    # SAC reads the stats too
+    env = BroadcastedParallelEnv([CustomEnv(8) for _ in 1:2])
+    model = ContinuousActorCriticModel(
+        observation_space(env), action_space(env); hidden_dims = [8], critic_type = QCritic(),
+    )
+    lr = AdaptiveSchedule((p, stats) -> length(get(stats, :learning_rates, ())) >= 2 ? 0.0f0 : 1.0f-3, 1.0f-3)
+    alg = SAC(; start_steps = 4, batch_size = 4, learning_rate = lr)
+    cache = init(
+        RLProblem(env, model), alg;
+        max_steps = 32, verbosity = 0, rng = Random.Xoshiro(1), ad_type = ConstantAD(),
+    )
+    solve!(cache)
+    @test last(cache.stats[:learning_rates]) == 0
+    @test learner_etas(cache.learner) == [0.0f0]
 end
 
 @testset "constant learning rate leaves the optimizer alone" begin

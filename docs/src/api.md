@@ -54,7 +54,9 @@ AbstractSchedule
 LinearSchedule
 CosineSchedule
 ExponentialSchedule
+AdaptiveSchedule
 training_progress
+latest_stat
 set_learning_rate
 adjust_learning_rate!
 ```
