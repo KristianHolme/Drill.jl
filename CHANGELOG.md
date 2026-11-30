@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2] - 2026-11-30
+
+### Fixed
+
+- The documentation builds again: the 0.1 docs are published, replacing the docs of 0.0.2. [#130](https://github.com/KristianHolme/Drill.jl/pull/130)
+
 ## [0.1.1] - 2026-11-29
 
 ### Added
