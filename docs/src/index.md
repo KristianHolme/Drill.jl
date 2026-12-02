@@ -7,7 +7,7 @@ hero:
   text: "Deep Reinforcement Learning in Julia"
   tagline: Fast, flexible, and easy-to-use deep RL algorithms
   image:
-    src: /logo.png
+    src: /logo.svg
     alt: Drill.jl
   actions:
     - theme: brand
