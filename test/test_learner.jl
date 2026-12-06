@@ -346,3 +346,102 @@ end
         end
     end
 end
+
+@testset "value_and_gradient! buffer reuse and zeroing" begin
+    f(x, a) = (sum(a .* x.w .^ 2) + 3 * sum(x.b), (; n = length(x.w)))
+    x = (; w = Float32[1, -2, 3], b = Float32[0.5, 0.25])
+    dx = Drill.make_gradient_buffer(AutoEnzyme(), x)
+    @test dx !== nothing
+
+    a1 = Float32[2, 3, 4]
+    a2 = Float32[-1, 5, 2]
+    l1, aux1, g1 = Drill.value_and_gradient!(dx, AutoEnzyme(), f, x, a1)
+    ref_l1, ref_aux1, ref_g1 = Drill.value_and_gradient(AutoEnzyme(), f, x, a1)
+    @test g1 === dx
+    @test l1 ≈ ref_l1
+    @test aux1 == ref_aux1
+    @test g1.w ≈ ref_g1.w
+    @test g1.b ≈ ref_g1.b
+
+    # Calling again with different inputs zeroes previous gradients cleanly.
+    l2, aux2, g2 = Drill.value_and_gradient!(dx, AutoEnzyme(), f, x, a2)
+    ref_l2, ref_aux2, ref_g2 = Drill.value_and_gradient(AutoEnzyme(), f, x, a2)
+    @test g2 === dx
+    @test l2 ≈ ref_l2
+    @test aux2 == ref_aux2
+    @test g2.w ≈ ref_g2.w
+    @test g2.b ≈ ref_g2.b
+end
+
+@testset "CPU fused update parity with pure updates" begin
+    for T in (Float32, Float64)
+        @testset "$T" begin
+            obs_space = Box(fill(T(-1), 2), fill(T(1), 2))
+            act_space = Box(fill(T(-1), 2), fill(T(1), 2))
+            # Build PPO batch directly from typed spaces.
+            ppo_model = ContinuousActorCriticModel(obs_space, act_space; hidden_dims = [8, 8])
+            ppo_alg = PPO(; n_steps = 8, batch_size = 8, epochs = 1, gamma = T(0.99))
+            ps0, st0 = Lux.setup(Random.Xoshiro(11), ppo_model)
+            l_ref = Drill.init_learner(ppo_alg, ppo_model, deepcopy(ps0), deepcopy(st0))
+            l_fast = Drill.init_learner(ppo_alg, ppo_model, deepcopy(ps0), deepcopy(st0))
+            ws = Drill.Algorithms._OptGradWorkspace()
+            batch = (
+                randn(Random.Xoshiro(1), T, 2, 8),
+                randn(Random.Xoshiro(2), T, 2, 8),
+                randn(Random.Xoshiro(3), T, 8),
+                randn(Random.Xoshiro(4), T, 8),
+                randn(Random.Xoshiro(5), T, 8),
+                randn(Random.Xoshiro(6), T, 8),
+            )
+            params = Drill.Algorithms.loss_parameters(ppo_alg, T(0))
+            for step in 1:3
+                eta = T(3.0e-4) / step
+                Drill.adjust_learning_rate!(l_ref, eta)
+                Drill.adjust_learning_rate!(l_fast, eta)
+                l_ref, m_ref = ppo_update(ppo_alg, ppo_model, l_ref, batch, AutoEnzyme(), params)
+                l_fast, m_fast = Drill.Algorithms._ppo_update_cpu!(
+                    ws, ppo_alg, ppo_model, l_fast, batch, AutoEnzyme(), params,
+                )
+                for k in keys(m_ref)
+                    @test m_fast[k] ≈ m_ref[k] rtol = 1.0e-5 atol = 1.0e-6
+                end
+                @test flat_arrays(l_fast.ps) ≈ flat_arrays(l_ref.ps) rtol = 1.0e-5 atol = 1.0e-6
+                @test flat_arrays(l_fast.opt_state) ≈ flat_arrays(l_ref.opt_state) rtol = 1.0e-5 atol = 1.0e-6
+                @test collect(l_fast.opt_state.actor_head.layer_1.layer_1.weight.state[3]) ≈
+                    collect(l_ref.opt_state.actor_head.layer_1.layer_1.weight.state[3])
+            end
+
+            # Frozen leaves fall back to Optimisers.update! without error.
+            l_frozen = Drill.init_learner(ppo_alg, ppo_model, deepcopy(ps0), deepcopy(st0))
+            Drill.Algorithms.Optimisers.freeze!(l_frozen.opt_state.actor_head)
+            ws_frozen = Drill.Algorithms._OptGradWorkspace()
+            l_frozen, m_frozen = Drill.Algorithms._ppo_update_cpu!(
+                ws_frozen, ppo_alg, ppo_model, l_frozen, batch, AutoEnzyme(), params,
+            )
+            @test all(isfinite, values(m_frozen))
+            @test flat_arrays(l_frozen.ps.actor_head) == flat_arrays(ps0.actor_head)
+        end
+    end
+
+    alg, cache, sac_batch, target_entropy = sac_setup()
+    l_ref = deepcopy(cache.learner)
+    l_fast = deepcopy(cache.learner)
+    ws_sac = Drill.Algorithms._SACCPUWorkspace()
+    for step in 1:3
+        eta = 3.0f-4 / step
+        Drill.adjust_learning_rate!(l_ref, eta)
+        Drill.adjust_learning_rate!(l_fast, eta)
+        ut = Val(step % 2 == 0)
+        l_ref, m_ref = sac_update(alg, cache.model, l_ref, sac_batch, AutoEnzyme(), target_entropy, ut)
+        l_fast, m_fast = Drill.Algorithms._sac_update_cpu!(
+            ws_sac, alg, cache.model, l_fast, sac_batch, AutoEnzyme(), target_entropy, ut,
+        )
+        for k in keys(m_ref)
+            @test m_fast[k] ≈ m_ref[k] rtol = 1.0e-5 atol = 1.0e-6
+        end
+        @test flat_arrays(l_fast.actor_ps) ≈ flat_arrays(l_ref.actor_ps) rtol = 1.0e-5 atol = 1.0e-6
+        @test flat_arrays(l_fast.critic_ps) ≈ flat_arrays(l_ref.critic_ps) rtol = 1.0e-5 atol = 1.0e-6
+        @test flat_arrays(l_fast.target_ps) ≈ flat_arrays(l_ref.target_ps) rtol = 1.0e-5 atol = 1.0e-6
+        @test flat_arrays(l_fast.log_ent_coef) ≈ flat_arrays(l_ref.log_ent_coef) rtol = 1.0e-5 atol = 1.0e-6
+    end
+end

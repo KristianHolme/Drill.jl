@@ -228,3 +228,80 @@ end
     @test Drill.get_device(Drill.parameters(cache)) !== nothing
     @test isnothing(cache.inference_cache)
 end
+
+@testset "Compiled PPO epoch loop handles discrete actions and multiple rollouts" begin
+    env = BroadcastedParallelEnv(
+        [RandomDiscreteEnv(Box(Float32[-1, -1], Float32[1, 1]), Discrete(3, 0)) for _ in 1:2],
+    )
+    Reactant.set_default_backend("cpu")
+    device = Lux.reactant_device()
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    # 16 steps per rollout, batch_size = 8 -> 2 minibatches per epoch (uses compiled epoch loop)
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 2)
+    cache = init(RLProblem(env, layer), alg; max_steps = 64, verbosity = 0, rng = Random.Xoshiro(42), device)
+    cache.ad_type = AutoEnzyme()
+    initial_ps = deepcopy(cpu_device()(Drill.parameters(cache)))
+
+    @test_logs min_level = Base.CoreLogging.Warn step!(cache)
+    entries = Drill.reactant_cache_entry_count(cache)
+    @test entries == 1
+    @test cache.gradient_updates == 4
+
+    solve!(cache)
+    @test Drill.reactant_cache_entry_count(cache) == entries
+    @test cache.gradient_updates == 16
+    @test cpu_device()(Drill.parameters(cache)) != initial_ps
+    @test all(isfinite, cache.stats[:losses])
+end
+
+@testset "Compiled PPO epoch loop matches pure minibatch updates" begin
+    env = BroadcastedParallelEnv([CustomEnv(8, Random.Xoshiro(i)) for i in 1:2])
+    layer = ActorCriticModel(observation_space(env), action_space(env); hidden_dims = [16, 16])
+    alg = PPO(; n_steps = 8, batch_size = 8, epochs = 1)
+    cpu_cache = init(RLProblem(env, layer), alg; max_steps = 16, verbosity = 0, rng = Random.Xoshiro(42))
+    Drill.collect_rollout!(cpu_cache.buffer, cpu_cache, alg, env)
+    Drill.prepare_rollout!(cpu_cache.buffer, alg)
+    b = cpu_cache.buffer
+    acts = Drill.prepare_training_actions(b.actions, action_space(b))
+
+    Reactant.set_default_backend("cpu")
+    dev = Lux.reactant_device()
+    r_cache = init(RLProblem(env, layer), alg; max_steps = 16, verbosity = 0, rng = Random.Xoshiro(42), device = dev)
+    r_learner = Drill.init_learner(
+        alg, cpu_cache.model, dev(deepcopy(cpu_cache.learner.ps)), dev(deepcopy(cpu_cache.learner.st));
+        device = dev,
+    )
+    ad = Drill.gradient_backend(dev, AutoEnzyme())
+    params = map(x -> Drill.device_number(dev, x), Drill.Algorithms.loss_parameters(alg, 0.0f0))
+
+    host_epoch = Drill.Algorithms._gather_ppo_epoch(
+        b.observations, acts, b.advantages, b.returns, b.logprobs, b.values,
+        alg.batch_size, 2, Random.Xoshiro(99),
+    )
+    epoch_dev = dev(host_epoch)
+    new_r_learner, r_metrics = Drill.run_ppo_epoch!(
+        dev, r_cache, alg, r_cache.model, r_learner, epoch_dev, ad, params,
+    )
+    Drill.free_device_batch!(dev, epoch_dev)
+    r_metrics = Drill.host_metrics(r_metrics)
+
+    cpu_learner = deepcopy(cpu_cache.learner)
+    cpu_metrics_list = Any[]
+    for mb in 1:2
+        mb_batch = (
+            host_epoch[1][:, :, mb], host_epoch[2][:, :, mb],
+            host_epoch[3][:, mb], host_epoch[4][:, mb],
+            host_epoch[5][:, mb], host_epoch[6][:, mb],
+        )
+        cpu_learner, cm = ppo_update(alg, cpu_cache.model, cpu_learner, mb_batch, AutoZygote())
+        push!(cpu_metrics_list, cm)
+    end
+    for k in keys(r_metrics)
+        expected = 0.5f0 * (Float32(cpu_metrics_list[1][k]) + Float32(cpu_metrics_list[2][k]))
+        @test isapprox(r_metrics[k], expected; rtol = 1.0e-4, atol = 1.0e-6)
+    end
+    r_ps = cpu_device()(new_r_learner.ps)
+    for (r, c) in zip(Lux.Functors.fleaves(r_ps), Lux.Functors.fleaves(cpu_learner.ps))
+        @test isapprox(r, c; rtol = 1.0e-4, atol = 1.0e-6)
+    end
+end

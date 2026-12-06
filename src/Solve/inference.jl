@@ -117,3 +117,38 @@ function predict_values(cache::RLCache, observations::AbstractArray)
     set_states!(cache, st)
     return _host_vector(values)
 end
+
+# Host rollout inference helpers used when `use_host_rollout(cache.device)` is true.
+function _rollout_actions_values_host(cache::RLCache, observations::AbstractArray, ps, st)
+    obs_batch = _obs_batch(observations, observation_space(cache.prob.env))
+    actions_batched, values, logprobs, new_st = execute_rollout_action_values(
+        cpu_device(),
+        cache,
+        obs_batch,
+        ps,
+        st,
+        cache.rng,
+    )
+    actions = _stored_actions_batch(cache.adapter, actions_batched, action_space(cache.prob.env))
+    return actions, collect(values), collect(logprobs), new_st
+end
+
+function _predict_actions_batch_host(cache::RLCache, observations::AbstractArray, ps, st)
+    obs_batch = _obs_batch(observations, observation_space(cache.prob.env))
+    actions_batched, new_st = execute_rollout_predict_actions(
+        cpu_device(),
+        cache,
+        obs_batch,
+        ps,
+        st;
+        deterministic = false,
+        rng = cache.rng,
+    )
+    return actions_batched, new_st
+end
+
+function _predict_values_host(cache::RLCache, observations::AbstractArray, ps, st)
+    obs_batch = _obs_batch(observations, observation_space(cache.prob.env))
+    values, new_st = execute_rollout_predict_values(cpu_device(), cache, obs_batch, ps, st)
+    return collect(values), new_st
+end

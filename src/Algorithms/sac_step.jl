@@ -98,11 +98,17 @@ function _sac_updates!(cache::RLCache, alg::SAC, n_updates::Int, lr)
     dev = cache.device
     ad = gradient_backend(dev, cache.ad_type)
     target_entropy = get_target_entropy(alg.ent_coef, action_space(cache.buffer))
+    use_cpu_fast = _supports_cpu_fast_update(dev, ad)
+    cpu_ws = use_cpu_fast ? get!(_SACCPUWorkspace, cache.workspace, :cpu_update_state)::_SACCPUWorkspace : nothing
     learner = cache.learner
     n_done = 0
     for batch in dev(data_loader)
         update_target = Val((cache.gradient_updates + 1) % alg.target_update_interval == 0)
-        learner, metrics = run_update(dev, cache, sac_update, alg, cache.model, learner, batch, ad, target_entropy, update_target)
+        learner, metrics = if use_cpu_fast
+            _sac_update_cpu!(cpu_ws, alg, cache.model, learner, batch, ad, target_entropy, update_target)
+        else
+            run_update(dev, cache, sac_update, alg, cache.model, learner, batch, ad, target_entropy, update_target)
+        end
         add_gradient_update!(cache)
         metrics = host_metrics(metrics)
         isfinite(metrics.critic_loss) || error("SAC critic loss is not finite: $(metrics.critic_loss)")

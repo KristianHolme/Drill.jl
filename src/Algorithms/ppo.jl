@@ -312,7 +312,7 @@ function (alg::PPO{T})(
     loss = p_loss + params.ent_coef * ent_loss + alg.vf_coef * v_loss
 
     # Calculate statistics
-    clip_fraction = mean(r .!= ratio_clipped)
+    clip_fraction = mean(ifelse.(r .!= ratio_clipped, one(T), zero(T)))
     approx_kl_div = mean(r .- one(T) .- log_ratio)
 
     stats = (;
@@ -344,4 +344,28 @@ end
 
 function prepare_training_actions(actions::AbstractArray{<:Integer}, action_space::Discrete)
     return discrete_to_onehotbatch(actions, action_space)
+end
+
+prepare_training_actions(actions, action_space, dev) = prepare_training_actions(actions, action_space)
+
+function _gather_lastdim(x::AbstractArray, idx)
+    colons = ntuple(_ -> Colon(), Val(ndims(x) - 1))
+    return x[colons..., idx]
+end
+
+function _gather_ppo_epoch(
+        observations, actions, advantages, returns, logprobs, values,
+        batch_size::Int, n_mb::Int, rng::AbstractRNG,
+    )
+    total = length(advantages)
+    perm = randperm(rng, total)
+    used = n_mb * batch_size
+    idx = used == total ? perm : view(perm, 1:used)
+    obs_e = reshape(_gather_lastdim(observations, idx), size(observations)[1:(end - 1)]..., batch_size, n_mb)
+    act_e = reshape(_gather_lastdim(actions, idx), size(actions)[1:(end - 1)]..., batch_size, n_mb)
+    adv_e = reshape(advantages[idx], batch_size, n_mb)
+    ret_e = reshape(returns[idx], batch_size, n_mb)
+    lp_e = reshape(logprobs[idx], batch_size, n_mb)
+    val_e = reshape(values[idx], batch_size, n_mb)
+    return (obs_e, act_e, adv_e, ret_e, lp_e, val_e)
 end

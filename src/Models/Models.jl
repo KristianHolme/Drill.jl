@@ -1,7 +1,9 @@
 module Models
 
+using ChainRulesCore: ChainRulesCore, NoTangent, unthunk
+using LinearAlgebra: mul!
 import Lux
-using Lux: AbstractLuxLayer, Chain, Dense, ReshapeLayer, orthogonal
+using Lux: AbstractLuxLayer, Chain, Dense, ReshapeLayer, orthogonal, relu, tanh_fast
 using Random: AbstractRNG, default_rng
 
 import DrillInterface: AbstractSpace, Box, Discrete, action_space, observation_space
@@ -29,7 +31,7 @@ export OrthogonalInitializer
 export predict_actions, predict_values, evaluate_actions, action_log_prob,
     action_log_prob_from_features
 export extract_features, actor_features, critic_features, get_actions_from_features,
-    get_values_from_features
+    get_values_from_features, rollout_actor_parameters, rollout_actor_states
 export observation_space, action_space
 
 end

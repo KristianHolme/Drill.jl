@@ -6,6 +6,12 @@ struct OrthogonalInitializer{T <: AbstractFloat} <: AbstractWeightInitializer
     gain::T
 end
 
+struct FusedAddActivation{F}
+    activation::F
+end
+(f::FusedAddActivation)(a, b) = f.activation.(a .+ b)
+(f::FusedAddActivation{typeof(identity)})(a, b) = a .+ b
+
 function (init::OrthogonalInitializer{T})(rng::AbstractRNG, out_dims::Int, in_dims::Int) where {T}
     return orthogonal(rng, T, out_dims, in_dims; gain = init.gain)
 end
@@ -103,9 +109,8 @@ function get_q_mlp_tuple_input(
         return length(action_shape) > 1 ? Lux.Chain(Lux.FlattenLayer(), dense) : dense
     end
     if isempty(hidden_dims)
-        linear_connection(a, b) = a .+ b
         first_layer = Lux.Parallel(
-            linear_connection,
+            FusedAddActivation(identity),
             Lux.Dense(
                 latent_dim, 1; init_weight = output_init,
                 init_bias = bias_init
@@ -114,10 +119,9 @@ function get_q_mlp_tuple_input(
         )
         return Lux.Chain(first_layer)
     end
-    connection(a, b) = activation.(a .+ b)
     out_dim = hidden_dims[1]
     first_layer = Lux.Parallel(
-        connection,
+        FusedAddActivation(activation),
         Lux.Dense(
             latent_dim, out_dim, identity;
             init_weight = hidden_init, init_bias = bias_init

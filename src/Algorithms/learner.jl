@@ -21,6 +21,43 @@ function value_and_gradient(ad, f, x, args...)
     )
 end
 
+"""
+    make_gradient_buffer(ad, x)
+
+Allocate a gradient buffer compatible with `x` for `value_and_gradient!`, or `nothing`
+when `ad` does not use pre-allocated gradient buffers.
+"""
+make_gradient_buffer(ad, x) = nothing
+
+"""
+    zero_gradient_buffer!(dx) -> dx
+
+Zero every array leaf inside `dx` in place.
+"""
+function zero_gradient_buffer!(dx::AbstractArray)
+    fill!(dx, zero(eltype(dx)))
+    return dx
+end
+function zero_gradient_buffer!(dx::Union{Tuple, NamedTuple})
+    foreach(zero_gradient_buffer!, dx)
+    return dx
+end
+zero_gradient_buffer!(::Nothing) = nothing
+function zero_gradient_buffer!(dx)
+    Functors.isleaf(dx) || foreach(zero_gradient_buffer!, Functors.children(dx))
+    return dx
+end
+
+"""
+    value_and_gradient!(dx, ad, f, x, args...) -> (loss, aux, grad)
+
+Like [`value_and_gradient`](@ref), reusing `dx` as the gradient buffer when `ad`
+supports in-place gradient accumulation. Falls back to `value_and_gradient` otherwise.
+"""
+function value_and_gradient!(dx, ad, f::F, x, args...) where {F}
+    return value_and_gradient(ad, f, x, args...)
+end
+
 _array_leaves(x) = filter(l -> l isa AbstractArray, fleaves(x))
 
 """
@@ -345,6 +382,322 @@ function _entropy_step(ent::AbstractEntropyCoefficient, learner::SACLearner, log
     end
     c = mean(log_probs .+ target_entropy)
     loss, _, grad = value_and_gradient(ad, _entropy_loss, learner.log_ent_coef, c)
+    ent_opt, log_ent_coef = Optimisers.update!(learner.ent_opt, learner.log_ent_coef, grad)
+    return log_ent_coef, ent_opt, loss
+end
+
+# ------------------------------------------------------------
+# CPU workspace acceleration (gradient buffer reuse + fused Adam)
+# ------------------------------------------------------------
+
+struct _FusedAdamPlan{T <: Union{Float32, Float64}}
+    ps::Vector{Vector{T}}
+    ms::Vector{Vector{T}}
+    vs::Vector{Vector{T}}
+    gs::Vector{Vector{T}}
+    leaves::Vector{Optimisers.Leaf}
+end
+
+mutable struct _OptGradWorkspace
+    grad_buf::Any
+    adam_plan::Any
+    cached_ps::Any
+    cached_opt::Any
+end
+_OptGradWorkspace() = _OptGradWorkspace(nothing, nothing, nothing, nothing)
+
+mutable struct _SACCPUWorkspace
+    critic::_OptGradWorkspace
+    actor::_OptGradWorkspace
+    ent::_OptGradWorkspace
+end
+_SACCPUWorkspace() = _SACCPUWorkspace(_OptGradWorkspace(), _OptGradWorkspace(), _OptGradWorkspace())
+
+_supports_cpu_fast_update(::CPUDevice, ::AutoEnzyme) = true
+_supports_cpu_fast_update(::Any, ::Any) = false
+
+function _collect_adam_leaves!(
+        ps_vec::Vector{Vector{T}}, ms_vec::Vector{Vector{T}},
+        vs_vec::Vector{Vector{T}}, gs_vec::Vector{Vector{T}},
+        leaves::Vector{Optimisers.Leaf}, seen::IdSet{Any},
+        opt::Optimisers.Leaf, p, g,
+    ) where {T}
+    opt.rule isa Optimisers.Adam || return false
+    opt.frozen && return false
+    p isa Array{T} || return false
+    g isa Array{T} || return false
+    state = opt.state
+    state isa Tuple && length(state) == 3 || return false
+    m_arr, v_arr, βt = state
+    m_arr isa Array{T} || return false
+    v_arr isa Array{T} || return false
+    βt isa Tuple{T, T} || return false
+    length(p) == length(m_arr) == length(v_arr) == length(g) || return false
+    (p in seen || m_arr in seen || v_arr in seen || g in seen) && return false
+    vp, vm, vv, vg = vec(p), vec(m_arr), vec(v_arr), vec(g)
+    (vp isa Vector{T} && vm isa Vector{T} && vv isa Vector{T} && vg isa Vector{T}) || return false
+    push!(seen, p)
+    push!(seen, m_arr)
+    push!(seen, v_arr)
+    push!(seen, g)
+    push!(ps_vec, vp)
+    push!(ms_vec, vm)
+    push!(vs_vec, vv)
+    push!(gs_vec, vg)
+    push!(leaves, opt)
+    return true
+end
+
+function _collect_adam_leaves!(ps_vec, ms_vec, vs_vec, gs_vec, leaves, seen, opt::NamedTuple, p::NamedTuple, g::NamedTuple)
+    keys(opt) == keys(p) == keys(g) || return false
+    for k in keys(opt)
+        _collect_adam_leaves!(ps_vec, ms_vec, vs_vec, gs_vec, leaves, seen, opt[k], p[k], g[k]) || return false
+    end
+    return true
+end
+
+function _collect_adam_leaves!(ps_vec, ms_vec, vs_vec, gs_vec, leaves, seen, opt::Tuple, p::Tuple, g::Tuple)
+    length(opt) == length(p) == length(g) || return false
+    for i in eachindex(opt)
+        _collect_adam_leaves!(ps_vec, ms_vec, vs_vec, gs_vec, leaves, seen, opt[i], p[i], g[i]) || return false
+    end
+    return true
+end
+
+function _collect_adam_leaves!(ps_vec, ms_vec, vs_vec, gs_vec, leaves, seen, ::Nothing, ::Any, ::Any)
+    return true
+end
+
+function _collect_adam_leaves!(ps_vec, ms_vec, vs_vec, gs_vec, leaves, seen, opt, p, g)
+    return false
+end
+
+function _first_array_eltype(x::AbstractArray)
+    T = eltype(x)
+    return (T === Float32 || T === Float64) ? T : nothing
+end
+function _first_array_eltype(x::Union{Tuple, NamedTuple})
+    for v in values(x)
+        T = _first_array_eltype(v)
+        T === nothing || return T
+    end
+    return nothing
+end
+_first_array_eltype(::Any) = nothing
+
+function _build_fused_adam_plan(opt_state, ps, gs)
+    gs === nothing && return nothing
+    T = _first_array_eltype(ps)
+    T === nothing && return nothing
+    ps_vec = Vector{T}[]
+    ms_vec = Vector{T}[]
+    vs_vec = Vector{T}[]
+    gs_vec = Vector{T}[]
+    leaves = Optimisers.Leaf[]
+    seen = IdSet{Any}()
+    ok = _collect_adam_leaves!(ps_vec, ms_vec, vs_vec, gs_vec, leaves, seen, opt_state, ps, gs)
+    (ok && !isempty(leaves)) || return nothing
+    return _FusedAdamPlan{T}(ps_vec, ms_vec, vs_vec, gs_vec, leaves)
+end
+
+function _refresh_workspace!(ws::_OptGradWorkspace, ad, ps, opt_state)
+    if ws.grad_buf === nothing || typeof(ws.cached_ps) !== typeof(ps)
+        ws.grad_buf = make_gradient_buffer(ad, ps)
+        ws.adam_plan = _build_fused_adam_plan(opt_state, ps, ws.grad_buf)
+    elseif ws.cached_ps !== ps || ws.cached_opt !== opt_state
+        ws.adam_plan = _build_fused_adam_plan(opt_state, ps, ws.grad_buf)
+    end
+    ws.cached_ps = ps
+    ws.cached_opt = opt_state
+    return ws
+end
+
+function _fused_adam_norm(gs::Vector{Vector{T}}) where {T <: AbstractFloat}
+    acc = zero(T)
+    for g in gs
+        s = zero(T)
+        @simd for i in eachindex(g)
+            @inbounds s += abs2(g[i])
+        end
+        acc += s
+    end
+    return sqrt(acc)
+end
+
+function _fused_adam_kernel!(
+        p::Vector{T}, m::Vector{T}, v::Vector{T}, g::Vector{T},
+        η::T, β1::T, β2::T, ϵ::T, βt1::T, βt2::T, gscale::T,
+    ) where {T <: AbstractFloat}
+    @assert length(p) == length(m) == length(v) == length(g)
+    om_b1 = one(T) - β1
+    om_b2 = one(T) - β2
+    inv_bc1 = one(T) / (one(T) - βt1)
+    inv_bc2 = one(T) / (one(T) - βt2)
+    @inbounds @simd for i in eachindex(p, m, v, g)
+        gi = g[i] * gscale
+        mi = β1 * m[i] + om_b1 * gi
+        vi = β2 * v[i] + om_b2 * gi * gi
+        m[i] = mi
+        v[i] = vi
+        p[i] -= (mi * inv_bc1) / (sqrt(vi * inv_bc2) + ϵ) * η
+    end
+    return nothing
+end
+
+function _fused_adam_apply!(plan::_FusedAdamPlan{T}, gscale::T) where {T}
+    ps = plan.ps
+    ms = plan.ms
+    vs = plan.vs
+    gs = plan.gs
+    leaves = plan.leaves
+    for k in eachindex(leaves)
+        leaf = leaves[k]
+        leaf.frozen && continue
+        rule = leaf.rule::Optimisers.Adam
+        m_arr, v_arr, βt = leaf.state
+        η = T(rule.eta)
+        β1 = T(rule.beta[1])
+        β2 = T(rule.beta[2])
+        ϵ = T(rule.epsilon)
+        βt1 = T(βt[1])
+        βt2 = T(βt[2])
+        _fused_adam_kernel!(ps[k], ms[k], vs[k], gs[k], η, β1, β2, ϵ, βt1, βt2, gscale)
+        leaf.state = (m_arr, v_arr, (βt1 * β1, βt2 * β2))
+    end
+    return nothing
+end
+
+function _ppo_update_cpu!(
+        ws::_OptGradWorkspace, alg::PPO, model, learner::PPOLearner, batch, ad,
+        params = loss_parameters(alg, 0),
+    )
+    observations, actions, advantages, returns, old_logprobs, old_values = batch
+    data = (
+        observations, actions, maybe_normalize(advantages, alg.advantage_strategy),
+        returns, old_logprobs, old_values,
+    )
+    _refresh_workspace!(ws, ad, learner.ps, learner.opt_state)
+    loss, (new_st, stats), grads = value_and_gradient!(
+        ws.grad_buf, ad, _ppo_loss, learner.ps, alg, model, learner.st, data, params,
+    )
+    plan = ws.adam_plan
+    if plan isa _FusedAdamPlan
+        T = eltype(plan.ps[1])
+        grad_norm = _fused_adam_norm(plan.gs)
+        gscale = min(one(T), T(alg.max_grad_norm) / (grad_norm + T(1.0e-6)))
+        _fused_adam_apply!(plan, gscale)
+        opt_state, ps = learner.opt_state, learner.ps
+    else
+        grad_norm = global_norm(grads)
+        clip_by_global_norm!(grads, alg.max_grad_norm, grad_norm)
+        opt_state, ps = Optimisers.update!(learner.opt_state, learner.ps, grads)
+    end
+    metrics = (;
+        loss,
+        policy_loss = stats.policy_loss,
+        value_loss = stats.value_loss,
+        entropy_loss = stats.entropy_loss,
+        approx_kl_div = stats.approx_kl_div,
+        clip_fraction = stats.clip_fraction,
+        grad_norm,
+    )
+    return PPOLearner(ps, new_st, opt_state), metrics
+end
+
+function _sac_update_cpu!(
+        ws::_SACCPUWorkspace, alg::SAC, model, learner::SACLearner, batch, ad,
+        target_entropy, ::Val{update_target},
+    ) where {update_target}
+    rng = learner.rng
+    ent_coef = entropy_coefficient(learner)
+    full_ps = parameters(learner)
+    full_st = states(learner)
+
+    target_q_values = compute_target_q_values(
+        alg,
+        model,
+        full_ps,
+        full_st,
+        (
+            next_observations = batch.next_observations,
+            terminated = batch.terminated,
+            log_ent_coef = learner.log_ent_coef,
+            rewards = batch.rewards,
+            target_ps = learner.target_ps,
+            target_st = learner.target_st,
+        );
+        rng,
+    )
+
+    critic_data = (; batch.observations, batch.actions, target_q_values)
+    _refresh_workspace!(ws.critic, ad, learner.critic_ps, learner.critic_opt)
+    critic_loss, (critic_st, critic_stats), critic_grad = value_and_gradient!(
+        ws.critic.grad_buf, ad, _sac_critic_loss, learner.critic_ps, alg, model, learner.critic_st, critic_data,
+    )
+    c_plan = ws.critic.adam_plan
+    if c_plan isa _FusedAdamPlan
+        T = eltype(c_plan.ps[1])
+        critic_grad_norm = _fused_adam_norm(c_plan.gs)
+        _fused_adam_apply!(c_plan, one(T))
+        critic_opt, critic_ps = learner.critic_opt, learner.critic_ps
+    else
+        critic_grad_norm = global_norm(critic_grad)
+        critic_opt, critic_ps = Optimisers.update!(learner.critic_opt, learner.critic_ps, critic_grad)
+    end
+
+    actor_data = (; batch.observations, ent_coef)
+    _refresh_workspace!(ws.actor, ad, learner.actor_ps, learner.actor_opt)
+    actor_loss, (actor_st, log_probs), actor_grad = value_and_gradient!(
+        ws.actor.grad_buf, ad, _sac_actor_loss, learner.actor_ps,
+        alg, model, learner.actor_st, critic_ps, critic_st, actor_data, rng,
+    )
+    a_plan = ws.actor.adam_plan
+    if a_plan isa _FusedAdamPlan
+        T = eltype(a_plan.ps[1])
+        actor_grad_norm = _fused_adam_norm(a_plan.gs)
+        _fused_adam_apply!(a_plan, one(T))
+        actor_opt, actor_ps = learner.actor_opt, learner.actor_ps
+    else
+        actor_grad_norm = global_norm(actor_grad)
+        actor_opt, actor_ps = Optimisers.update!(learner.actor_opt, learner.actor_ps, actor_grad)
+    end
+
+    log_ent_coef, ent_opt, entropy_loss = _entropy_step_cpu!(ws.ent, alg.ent_coef, learner, log_probs, target_entropy, ad)
+
+    target_ps, target_st = if update_target
+        polyak!(learner.target_ps, critic_ps, alg.tau), critic_st
+    else
+        learner.target_ps, learner.target_st
+    end
+
+    new_learner = SACLearner(
+        actor_ps, actor_st, critic_ps, critic_st, target_ps, target_st, log_ent_coef,
+        actor_opt, critic_opt, ent_opt, rng,
+    )
+    metrics = (;
+        actor_loss,
+        critic_loss,
+        entropy_loss,
+        mean_q_values = critic_stats.mean_q_values,
+        entropy_coefficient = ent_coef,
+        grad_norm = sqrt(critic_grad_norm^2 + actor_grad_norm^2),
+    )
+    return new_learner, metrics
+end
+
+function _entropy_step_cpu!(ws::_OptGradWorkspace, ent::AbstractEntropyCoefficient, learner::SACLearner, log_probs, target_entropy, ad)
+    if !_learns_entropy(ent)
+        return learner.log_ent_coef, learner.ent_opt, zero(eltype(log_probs))
+    end
+    c = mean(log_probs .+ target_entropy)
+    _refresh_workspace!(ws, ad, learner.log_ent_coef, learner.ent_opt)
+    loss, _, grad = value_and_gradient!(ws.grad_buf, ad, _entropy_loss, learner.log_ent_coef, c)
+    e_plan = ws.adam_plan
+    if e_plan isa _FusedAdamPlan
+        T = eltype(e_plan.ps[1])
+        _fused_adam_apply!(e_plan, one(T))
+        return learner.log_ent_coef, learner.ent_opt, loss
+    end
     ent_opt, log_ent_coef = Optimisers.update!(learner.ent_opt, learner.log_ent_coef, grad)
     return log_ent_coef, ent_opt, loss
 end

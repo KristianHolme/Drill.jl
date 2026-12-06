@@ -50,3 +50,29 @@ The number `x` as an update argument for parameters on `dev`: `x` itself on the 
 device number on a compiled backend, so that a new value does not need a new compilation.
 """
 device_number(::AbstractDevice, x::Number) = x
+
+"""
+    free_device_batch!(dev, batch)
+
+Release device arrays held by a temporary minibatch or epoch batch on `dev`.
+"""
+free_device_batch!(::AbstractDevice, batch) = nothing
+
+"""
+    supports_compiled_ppo_epoch(dev) -> Bool
+
+Whether `dev` provides a compiled full-epoch PPO update via `run_ppo_epoch!`.
+"""
+supports_compiled_ppo_epoch(::AbstractDevice) = false
+
+function run_ppo_epoch!(dev::AbstractDevice, cache, alg, model, learner, epoch_data, ad, params)
+    throw(ArgumentError("Compiled PPO epoch updates are not supported on $(typeof(dev))."))
+end
+
+"""
+    use_host_rollout(dev) -> Bool
+
+Whether `collect_rollout!` runs inference on the CPU with a host copy of the policy
+weights instead of transferring every step to `dev`.
+"""
+use_host_rollout(::AbstractDevice) = false

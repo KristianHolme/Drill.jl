@@ -98,3 +98,74 @@ function _sample_and_logpdf(rng::AbstractRNG, d, mean, log_std)
     actions = rand(rng, d, mean, log_std)
     return actions, logpdf(d, actions, mean, log_std)
 end
+
+rollout_actor_parameters(::Any, ps) = ps
+rollout_actor_states(::Any, st) = st
+
+function rollout_actor_parameters(
+        ::ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, SeparateFeatures},
+        ps::NamedTuple,
+    )
+    return (;
+        actor_feature_extractor = ps.actor_feature_extractor,
+        actor_head = ps.actor_head,
+        log_std = ps.log_std,
+    )
+end
+
+function rollout_actor_parameters(
+        ::ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, SharedFeatures},
+        ps::NamedTuple,
+    )
+    return (;
+        feature_extractor = ps.feature_extractor,
+        actor_head = ps.actor_head,
+        log_std = ps.log_std,
+    )
+end
+
+function rollout_actor_parameters(
+        ::DiscreteActorCriticModel{<:Any, <:Any, SeparateFeatures},
+        ps::NamedTuple,
+    )
+    return (;
+        actor_feature_extractor = ps.actor_feature_extractor,
+        actor_head = ps.actor_head,
+    )
+end
+
+function rollout_actor_parameters(
+        ::DiscreteActorCriticModel{<:Any, <:Any, SharedFeatures},
+        ps::NamedTuple,
+    )
+    return (;
+        feature_extractor = ps.feature_extractor,
+        actor_head = ps.actor_head,
+    )
+end
+
+function rollout_actor_states(
+        ::Union{
+            ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, SeparateFeatures},
+            DiscreteActorCriticModel{<:Any, <:Any, SeparateFeatures},
+        },
+        st::NamedTuple,
+    )
+    return (;
+        actor_feature_extractor = st.actor_feature_extractor,
+        actor_head = st.actor_head,
+    )
+end
+
+function rollout_actor_states(
+        ::Union{
+            ContinuousActorCriticModel{<:Any, <:Any, <:Any, <:Any, SharedFeatures},
+            DiscreteActorCriticModel{<:Any, <:Any, SharedFeatures},
+        },
+        st::NamedTuple,
+    )
+    return (;
+        feature_extractor = st.feature_extractor,
+        actor_head = st.actor_head,
+    )
+end
