@@ -430,3 +430,66 @@ end
     @test all(isfinite, entropies)
     @test all(isfinite, log_probs)
 end
+
+_flat_grad(x::AbstractArray) = vec(x)
+_flat_grad(::Nothing) = Float32[]
+_flat_grad(x::Union{NamedTuple, Tuple}) = reduce(vcat, map(_flat_grad, values(x)); init = Float32[])
+
+@testset "Fused Q-head parity across activations and action shapes" begin
+    obs_space = Box(-1.0f0, 1.0f0, (3,))
+    for (act_space, acts_fn) in (
+            (Box(-1.0f0, 1.0f0, (2,)), rng -> rand(rng, Float32, 2, 5) .* 2 .- 1),
+            (Box(-1.0f0, 1.0f0, (2, 2)), rng -> rand(rng, Float32, 2, 2, 5) .* 2 .- 1),
+        )
+        for (hidden_dims, activation) in (
+                ([8, 8], relu),
+                ([8, 8], tanh),
+                (Int[], identity),
+            )
+            model = SACModel(obs_space, act_space; hidden_dims, activation)
+            ps, st = Lux.setup(Random.Xoshiro(1), model)
+            obs = rand(Random.Xoshiro(2), Float32, 3, 5)
+            acts = acts_fn(Random.Xoshiro(3))
+            alg = SAC()
+            actor_ps = (;
+                actor_feature_extractor = ps.actor_feature_extractor,
+                actor_head = ps.actor_head,
+                log_std = ps.log_std,
+            )
+            actor_st = (;
+                actor_feature_extractor = st.actor_feature_extractor,
+                actor_head = st.actor_head,
+            )
+            critic_ps = (;
+                critic_feature_extractor = ps.critic_feature_extractor,
+                critic_head = ps.critic_head,
+            )
+            critic_st = (;
+                critic_feature_extractor = st.critic_feature_extractor,
+                critic_head = st.critic_head,
+            )
+            actor_data = (; observations = obs, ent_coef = 0.1f0)
+            critic_data = (;
+                observations = obs,
+                actions = acts,
+                target_q_values = randn(Random.Xoshiro(4), Float32, 5),
+            )
+            function actor_obj(ap, ast, cp, cst, d)
+                loss, new_st, _ = Drill.sac_actor_loss(alg, model, ap, ast, cp, cst, d; rng = Random.Xoshiro(7))
+                return loss, new_st
+            end
+            function critic_obj(cp, cst, d)
+                loss, new_st, _ = Drill.sac_critic_loss(alg, model, cp, cst, d)
+                return loss, new_st
+            end
+            za, _, zag = Drill.value_and_gradient(AutoZygote(), actor_obj, actor_ps, actor_st, critic_ps, critic_st, actor_data)
+            ea, _, eag = Drill.value_and_gradient(AutoEnzyme(), actor_obj, actor_ps, actor_st, critic_ps, critic_st, actor_data)
+            zc, _, zcg = Drill.value_and_gradient(AutoZygote(), critic_obj, critic_ps, critic_st, critic_data)
+            ec, _, ecg = Drill.value_and_gradient(AutoEnzyme(), critic_obj, critic_ps, critic_st, critic_data)
+            @test ea ≈ za
+            @test ec ≈ zc
+            @test collect(_flat_grad(eag)) ≈ collect(_flat_grad(zag)) rtol = 1.0e-5 atol = 1.0e-6
+            @test collect(_flat_grad(ecg)) ≈ collect(_flat_grad(zcg)) rtol = 1.0e-5 atol = 1.0e-6
+        end
+    end
+end

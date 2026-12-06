@@ -41,13 +41,21 @@ function collect_rollout!(
     act_space = action_space(env)
     reset!(buffer)
     obs = observe(env)
+    host_rollout = use_host_rollout(cache.device)
+    host_ps = host_rollout ? cpu_device()(parameters(cache)) : nothing
+    host_st = host_rollout ? rollout_inference_state(cpu_device()(states(cache))) : nothing
     for t in 1:n_steps
         if !_callbacks_continue(callbacks, on_step, cache)
             @warn "Collecting trajectories stopped due to callback failure"
             fps = (t - 1) * buffer.n_envs / max(time() - t_start, eps(Float64))
             return fps, false
         end
-        actions_batched, values, logprobs = _rollout_actions_values(cache, obs)
+        actions_batched, values, logprobs = if host_rollout
+            a, v, lp, host_st = _rollout_actions_values_host(cache, obs, host_ps, host_st)
+            (a, v, lp)
+        else
+            _rollout_actions_values(cache, obs)
+        end
         env_actions = _env_action.(Ref(cache), _unbatch_stored_actions(actions_batched, act_space))
         new_obs, rewards, terminateds, truncateds, final_obs, _ = step!(env, env_actions)
         store_step!(buffer, t, obs, actions_batched, rewards, logprobs, values, terminateds, truncateds)
@@ -56,7 +64,12 @@ function collect_rollout!(
         needs_bootstrap = t == n_steps ? .!terminateds : truncateds
         if any(needs_bootstrap)
             next_obs = _next_observations(new_obs, final_obs, terminateds, truncateds)
-            next_values = predict_values(cache, next_obs)
+            next_values = if host_rollout
+                nv, host_st = _predict_values_host(cache, next_obs, host_ps, host_st)
+                nv
+            else
+                predict_values(cache, next_obs)
+            end
             inds = step_indices(buffer, t)
             for j in findall(needs_bootstrap)
                 buffer.bootstrap_values[inds[j]] = next_values[j]
@@ -95,6 +108,15 @@ function collect_rollout!(
     act_space = action_space(env)
     n_envs = number_of_envs(env)
     obs = observe(env)
+    host_rollout = !use_random_actions && use_host_rollout(cache.device)
+    host_ps, host_st = if host_rollout
+        (
+            cpu_device()(rollout_actor_parameters(cache.model, parameters(cache))),
+            rollout_inference_state(cpu_device()(rollout_actor_states(cache.model, states(cache)))),
+        )
+    else
+        (nothing, nothing)
+    end
     for t in 1:n_steps
         if !_callbacks_continue(callbacks, on_step, cache)
             @warn "Collecting trajectories stopped due to callback failure"
@@ -106,7 +128,13 @@ function collect_rollout!(
             env_actions = rand(cache.rng, act_space, n_envs)
             actions_batched = batch(from_env.(Ref(cache.adapter), env_actions, Ref(act_space)), act_space)
         else
-            actions_batched = _actions_batch(_predict_actions_batch(cache, obs), act_space)
+            raw_actions = if host_rollout
+                a, host_st = _predict_actions_batch_host(cache, obs, host_ps, host_st)
+                a
+            else
+                _predict_actions_batch(cache, obs)
+            end
+            actions_batched = _actions_batch(raw_actions, act_space)
             env_actions = _env_action.(Ref(cache), _action_slices(actions_batched))
         end
         new_obs, rewards, terminateds, truncateds, final_obs, _ = step!(env, env_actions)

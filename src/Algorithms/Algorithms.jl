@@ -3,8 +3,10 @@ module Algorithms
 using Functors: Functors, fleaves, fmap
 import Lux
 using Lux: relu
+using Lux.Training: AutoEnzyme
+using MLDataDevices: CPUDevice
 import Optimisers
-using Random: AbstractRNG, default_rng
+using Random: AbstractRNG, default_rng, randperm
 using Statistics: mean, std
 
 import DrillInterface: AbstractSpace, Box, Discrete, action_space
@@ -41,7 +43,8 @@ export action_adapter, has_twin_critics, has_target_networks, has_entropy_tuning
     uses_replay, critic_type
 export AbstractLearner, PPOLearner, SACLearner, init_learner, ppo_update, sac_update,
     prepare_optimizer
-export value_and_gradient, global_norm, clip_by_global_norm!, polyak!
+export value_and_gradient, value_and_gradient!, make_gradient_buffer, zero_gradient_buffer!,
+    global_norm, clip_by_global_norm!, polyak!
 export parameters, states, with_states, set_learning_rate, adjust_learning_rate!,
     entropy_coefficient
 export AbstractSchedule, LinearSchedule, CosineSchedule, ExponentialSchedule, AdaptiveSchedule

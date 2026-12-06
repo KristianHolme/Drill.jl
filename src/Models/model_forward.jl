@@ -167,6 +167,189 @@ function _apply_chain(layers::Tuple, x, ps, st)
     return y, (s, rest_st...)
 end
 
+const _FusedQActivations = Union{typeof(identity), typeof(relu), typeof(tanh), typeof(tanh_fast)}
+
+_backed_by_array(::Array) = true
+_backed_by_array(x::SubArray) = Base.iscontiguous(x) && parent(x) isa Array
+_backed_by_array(x::Base.ReshapedArray) = _backed_by_array(parent(x))
+_backed_by_array(::Any) = false
+
+_is_cpu_strided_matrix(x::Matrix) = true
+_is_cpu_strided_matrix(x::AbstractMatrix) = _backed_by_array(x)
+_is_cpu_strided_matrix(::Any) = false
+
+function _apply_fused_bias_act!(y::Matrix{T}, b_f::Vector{T}, b_a::Vector{T}, ::typeof(identity)) where {T <: AbstractFloat}
+    m, n = size(y)
+    @assert length(b_f) == m && length(b_a) == m
+    @inbounds for j in 1:n
+        @simd for i in 1:m
+            y[i, j] += b_f[i] + b_a[i]
+        end
+    end
+    return y
+end
+
+function _apply_fused_bias_act!(y::Matrix{T}, b_f::Vector{T}, b_a::Vector{T}, ::typeof(relu)) where {T <: AbstractFloat}
+    m, n = size(y)
+    @assert length(b_f) == m && length(b_a) == m
+    z = zero(T)
+    @inbounds for j in 1:n
+        @simd for i in 1:m
+            s = y[i, j] + b_f[i] + b_a[i]
+            y[i, j] = ifelse(s > z, s, z)
+        end
+    end
+    return y
+end
+
+function _apply_fused_bias_act!(y::Matrix{T}, b_f::Vector{T}, b_a::Vector{T}, ::typeof(tanh)) where {T <: AbstractFloat}
+    m, n = size(y)
+    @assert length(b_f) == m && length(b_a) == m
+    @inbounds for j in 1:n
+        @simd for i in 1:m
+            y[i, j] = tanh(y[i, j] + b_f[i] + b_a[i])
+        end
+    end
+    return y
+end
+
+function _apply_fused_bias_act!(y::Matrix{T}, b_f::Vector{T}, b_a::Vector{T}, ::typeof(tanh_fast)) where {T <: AbstractFloat}
+    m, n = size(y)
+    @assert length(b_f) == m && length(b_a) == m
+    @inbounds for j in 1:n
+        @simd for i in 1:m
+            y[i, j] = tanh_fast(y[i, j] + b_f[i] + b_a[i])
+        end
+    end
+    return y
+end
+
+function _q_parallel_fused!(
+        y::Matrix{T},
+        act::_FusedQActivations,
+        W_f::Matrix{T}, b_f::Vector{T},
+        W_a::Matrix{T}, b_a::Vector{T},
+        feats::AbstractMatrix{T}, actions::AbstractMatrix{T},
+    ) where {T <: AbstractFloat}
+    mul!(y, W_f, feats)
+    mul!(y, W_a, actions, one(T), one(T))
+    _apply_fused_bias_act!(y, b_f, b_a, act)
+    return nothing
+end
+
+function _q_parallel_fused(
+        act::_FusedQActivations,
+        W_f::Matrix{T}, b_f::Vector{T},
+        W_a::Matrix{T}, b_a::Vector{T},
+        feats::AbstractMatrix{T}, actions::AbstractMatrix{T},
+    ) where {T <: AbstractFloat}
+    y = Matrix{T}(undef, size(W_f, 1), size(feats, 2))
+    _q_parallel_fused!(y, act, W_f, b_f, W_a, b_a, feats, actions)
+    return y
+end
+
+function _fused_act_pullback!(dy::Matrix{T}, Δ::AbstractMatrix, ::Matrix{T}, ::typeof(identity)) where {T}
+    @assert axes(dy) == axes(Δ)
+    copyto!(dy, Δ)
+    return dy
+end
+
+function _fused_act_pullback!(dy::Matrix{T}, Δ::AbstractMatrix, y::Matrix{T}, ::typeof(relu)) where {T}
+    @assert axes(dy) == axes(Δ) == axes(y)
+    z = zero(T)
+    @inbounds @simd for i in eachindex(dy, Δ, y)
+        dy[i] = y[i] > z ? T(Δ[i]) : z
+    end
+    return dy
+end
+
+function _fused_act_pullback!(dy::Matrix{T}, Δ::AbstractMatrix, y::Matrix{T}, ::Union{typeof(tanh), typeof(tanh_fast)}) where {T}
+    @assert axes(dy) == axes(Δ) == axes(y)
+    @inbounds @simd for i in eachindex(dy, Δ, y)
+        yi = y[i]
+        dy[i] = T(Δ[i]) * (one(T) - yi * yi)
+    end
+    return dy
+end
+
+function ChainRulesCore.rrule(
+        ::typeof(_q_parallel_fused),
+        act::_FusedQActivations,
+        W_f::Matrix{T}, b_f::Vector{T},
+        W_a::Matrix{T}, b_a::Vector{T},
+        feats::AbstractMatrix{T}, actions::AbstractMatrix{T},
+    ) where {T <: AbstractFloat}
+    y = _q_parallel_fused(act, W_f, b_f, W_a, b_a, feats, actions)
+    function _q_parallel_fused_pullback(Δ_raw)
+        Δ = unthunk(Δ_raw)
+        dy = if act === identity && Δ isa Matrix{T}
+            Δ
+        else
+            _fused_act_pullback!(similar(y), Δ, y, act)
+        end
+        dW_f = dy * feats'
+        db_f = vec(sum(dy; dims = 2))
+        dW_a = dy * actions'
+        db_a = copy(db_f)
+        dfeats = W_f' * dy
+        dactions = W_a' * dy
+        return (NoTangent(), NoTangent(), dW_f, db_f, dW_a, db_a, dfeats, dactions)
+    end
+    return y, _q_parallel_fused_pullback
+end
+
+function _extract_q_action_branch(layer::Lux.Dense, actions, ps)
+    layer.activation === identity || return nothing
+    actions_mat = ndims(actions) == 2 ? actions : return nothing
+    _is_cpu_strided_matrix(actions_mat) || return nothing
+    ps isa NamedTuple && haskey(ps, :weight) && haskey(ps, :bias) || return nothing
+    return (ps.weight, ps.bias, actions_mat)
+end
+
+function _extract_q_action_branch(
+        layer::Lux.Chain{<:NamedTuple{(:layer_1, :layer_2), <:Tuple{Lux.FlattenLayer, Lux.Dense}}},
+        actions, ps,
+    )
+    dense = layer.layers.layer_2
+    dense.activation === identity || return nothing
+    _backed_by_array(actions) || return nothing
+    actions_mat = if ndims(actions) == 2
+        actions
+    else
+        reshape(view(actions, ntuple(_ -> Colon(), ndims(actions))...), :, size(actions, ndims(actions)))
+    end
+    _is_cpu_strided_matrix(actions_mat) || return nothing
+    dps = ps.layer_2
+    dps isa NamedTuple && haskey(dps, :weight) && haskey(dps, :bias) || return nothing
+    return (dps.weight, dps.bias, actions_mat)
+end
+
+_extract_q_action_branch(::Any, ::Any, ::Any) = nothing
+
+function apply_q_head(layer::Lux.Parallel{<:FusedAddActivation, <:NamedTuple{(:layer_1, :layer_2)}}, feats, actions, ps, st)
+    act = layer.connection.activation
+    l1 = layer.layers.layer_1
+    if act isa _FusedQActivations && l1 isa Lux.Dense && l1.activation === identity &&
+            _is_cpu_strided_matrix(feats) && ps.layer_1 isa NamedTuple &&
+            haskey(ps.layer_1, :weight) && haskey(ps.layer_1, :bias)
+        W_f = ps.layer_1.weight
+        b_f = ps.layer_1.bias
+        action_info = _extract_q_action_branch(layer.layers.layer_2, actions, ps.layer_2)
+        if W_f isa Matrix && b_f isa Vector && action_info !== nothing
+            W_a, b_a, actions_mat = action_info
+            T = eltype(W_f)
+            if T <: AbstractFloat && W_a isa Matrix{T} && b_a isa Vector{T} &&
+                    b_f isa Vector{T} && eltype(feats) === T && eltype(actions_mat) === T
+                y = _q_parallel_fused(act, W_f, b_f, W_a, b_a, feats, actions_mat)
+                return y, (layer_1 = st.layer_1, layer_2 = st.layer_2)
+            end
+        end
+    end
+    y_feats, feats_st = layer.layers.layer_1(feats, ps.layer_1, st.layer_1)
+    y_actions, actions_st = _apply_action_branch(layer.layers.layer_2, actions, ps.layer_2, st.layer_2)
+    return layer.connection(y_feats, y_actions), (layer_1 = feats_st, layer_2 = actions_st)
+end
+
 function apply_q_head(layer::Lux.Parallel{<:Function, <:NamedTuple{(:layer_1, :layer_2)}}, feats, actions, ps, st)
     y_feats, feats_st = layer.layers.layer_1(feats, ps.layer_1, st.layer_1)
     y_actions, actions_st = _apply_action_branch(layer.layers.layer_2, actions, ps.layer_2, st.layer_2)

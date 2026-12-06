@@ -35,7 +35,8 @@ const on_update_end = _Drill.on_update_end
 const RLProblem = _Drill.RLProblem
 const check_compatible = _Drill.check_compatible
 import ..DrillLogging: AbstractTrainingLogger, NoTrainingLogger
-import ..Models: predict_actions, predict_values, action_space as model_action_space
+import ..Models: predict_actions, predict_values, action_space as model_action_space,
+    rollout_actor_parameters, rollout_actor_states
 
 include("verbosity.jl")
 include("runtime_cache.jl")
@@ -62,7 +63,8 @@ export current_device, canonicalize_device_batch, rollout_inference_state,
     deployment_inference_state, reactant_cache_entry_count
 export get_device, cpu_device
 export run_update, gradient_backend, requires_fixed_shapes, host_metrics, device_rng,
-    device_number
+    device_number, free_device_batch!, supports_compiled_ppo_epoch, run_ppo_epoch!,
+    use_host_rollout
 export rollout_action_values_kernel, rollout_predict_actions_kernel,
     rollout_predict_actions_deterministic_kernel, rollout_predict_actions_stochastic_kernel,
     rollout_predict_values_kernel
