@@ -1,7 +1,7 @@
 name: Benchmark this PR
 
 on:
-  pull_request_target:
+  pull_request:
     branches: [main]
   workflow_dispatch:
 
@@ -11,7 +11,7 @@ permissions:
 jobs:
   bench:
     if: >-
-      github.event_name != 'pull_request_target' || (
+      github.event_name != 'pull_request' || (
         !contains(format('{0} {1}', github.event.pull_request.title, github.event.pull_request.body), '[skip-benchmarks]') &&
         !contains(format('{0} {1}', github.event.pull_request.title, github.event.pull_request.body), '[no-benchmarks]') &&
         !contains(github.event.pull_request.labels.*.name, 'skip-benchmarks')
